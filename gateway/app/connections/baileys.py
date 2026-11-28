@@ -113,6 +113,10 @@ class BaileysConnection(Connection):
         evolution = _evolution_client()
         return await evolution.send_list(instance_name, payload)
 
+    async def send_message(self, instance_name: str, operation: str, payload: dict) -> dict:
+        evolution = _evolution_client()
+        return await evolution.send_message(instance_name, operation, payload)
+
     async def check_whatsapp_numbers(self, instance_name: str, numbers: list[str]) -> list:
         evolution = _evolution_client()
         return await evolution.check_whatsapp_numbers(instance_name, numbers)

@@ -138,9 +138,11 @@ class CanonicalOutboundService:
                 raise CanonicalOutboundError("Group transport binding or destination is not authorized.", status_code=403, code="group_not_authorized")
         if is_v2 and not is_group and not (message.recipient.external_id.isascii() and message.recipient.external_id.isdecimal()):
             raise CanonicalOutboundError("This Evolution API profile requires an explicit numeric direct destination; opaque IDs are never converted.", status_code=422, code="direct_destination_unsupported")
-        if is_group and message.replyTo is None:
+        # The bot only answers groups by quoting, in text. An advisor writes there like in WhatsApp.
+        advisor = _is_advisor_send(message)
+        if is_group and not advisor and message.replyTo is None:
             raise CanonicalOutboundError("Group responses require the source message quote.", status_code=422, code="group_quote_required")
-        if is_group and (message.message.kind != "text" or message.message.attachments):
+        if is_group and not advisor and (message.message.kind != "text" or message.message.attachments):
             raise CanonicalOutboundError("Group outbound supports text only.", status_code=422, code="message_kind_unsupported")
         if not is_group and connection.channel_type == "whatsapp" and "@g.us" in message.recipient.external_id.lower():
             raise CanonicalOutboundError("Group destination requires explicit canonical-v2 group recipient.", status_code=422, code="group_contract_required")
@@ -181,7 +183,7 @@ class CanonicalOutboundService:
             text=message.message.content,
             correlation_id=correlation_id,
             request_id=message.trace.request_id,
-            provider_operation="canonical.outbound.sendText" if message.message.kind == "text" else "canonical.outbound.sendMedia",
+            provider_operation=_PROVIDER_OPERATIONS.get(message.message.kind, "canonical.outbound.sendMedia"),
             media={
                 "kind": message.message.kind,
                 "mimeType": attachment.mime_type if attachment else None,
@@ -256,20 +258,61 @@ class CanonicalOutboundService:
 
     async def _send_evolution(self, *, connection: ResolvedOutboundConnection, message: CanonicalOutboundMessage) -> dict[str, Any]:
         from app.models.canonical_v2 import CanonicalOutboundV2
-        number = (message.recipient.external_id if isinstance(message, CanonicalOutboundV2)
+        is_v2 = isinstance(message, CanonicalOutboundV2)
+        is_group = is_v2 and message.recipient.type == "group"
+        number = (message.recipient.external_id if is_v2
                   else _recipient_for_transport(_EVOLUTION_WHATSAPP, message.recipient.external_id))
         attachment = _validate_message_for_transport(_EVOLUTION_WHATSAPP, message)
-        if message.message.kind == "text":
-            if isinstance(message, CanonicalOutboundV2) and message.replyTo:
-                quote = message.replyTo
-                return await self._connection_manager.send_text(
-                    connection.runtime_name, number, message.message.content or "",
-                    quoted={"key": {"remoteJid": quote.chatExternalId, "id": quote.providerMessageId,
-                                    "participant": quote.authorExternalId, "fromMe": quote.fromMe},
-                            "message": {"conversation": quote.text}},
-                )
-            return await self._connection_manager.send_text(connection.runtime_name, number, message.message.content or "")
+        payload = message.message
+        quoted = _evolution_quoted(message, number=number, is_group=is_group)
+        runtime = connection.runtime_name
+
+        async def send(operation: str, body: dict[str, Any]) -> dict[str, Any]:
+            return await self._connection_manager.send_message(runtime, operation, body)
+
+        if payload.kind == "text":
+            if quoted is not None:
+                return await self._connection_manager.send_text(runtime, number, payload.content or "", quoted=quoted)
+            return await self._connection_manager.send_text(runtime, number, payload.content or "")
+        if payload.kind == "reaction":
+            assert payload.reaction is not None
+            target = payload.reaction.target
+            key: dict[str, Any] = {
+                "remoteJid": _chat_jid(target.chat_external_id, number=number, is_group=is_group),
+                "fromMe": target.from_me,
+                "id": target.provider_message_id,
+            }
+            if is_group and target.participant:
+                key["participant"] = target.participant
+            return await send("sendReaction", {"key": key, "reaction": payload.reaction.emoji})
+        extra: dict[str, Any] = {"quoted": quoted} if quoted is not None else {}
+        if payload.kind == "location":
+            assert payload.location is not None
+            location = payload.location
+            return await send("sendLocation", {
+                "number": number, "latitude": location.latitude, "longitude": location.longitude,
+                "name": location.name or "", "address": location.address or "", **extra,
+            })
+        if payload.kind == "contact":
+            return await send("sendContact", {"number": number, "contact": [
+                {
+                    "fullName": card.name,
+                    "wuid": _evolution_number(card.phone),
+                    "phoneNumber": card.phone,
+                    **({"organization": card.organization} if card.organization else {}),
+                }
+                for card in payload.contacts
+            ], **extra})
         assert attachment is not None
+        if payload.kind == "sticker":
+            return await send("sendSticker", {"number": number, "sticker": attachment.url or "", **extra})
+        if quoted is not None:
+            media = {"number": number, "mediatype": payload.kind, "media": attachment.url or "",
+                     "mimetype": attachment.mime_type or "application/octet-stream",
+                     "fileName": attachment.filename or "file.bin", "quoted": quoted}
+            if payload.content:
+                media["caption"] = payload.content
+            return await send("sendMedia", media)
         return await self._connection_manager.send_media(
             connection.runtime_name,
             number,
@@ -286,9 +329,46 @@ class CanonicalOutboundService:
         provider = get_official_whatsapp_provider()
         number = _recipient_for_transport(_META_WHATSAPP, message.recipient.external_id)
         attachment = _validate_message_for_transport(_META_WHATSAPP, message)
-        if message.message.kind == "text":
-            return await provider.send_text(instance_name=connection.runtime_name, number=number, text=message.message.content or "")
+        payload = message.message
+        runtime = connection.runtime_name
+        context_id = payload.reply_to.provider_message_id if payload.reply_to else None
+        if payload.kind == "text":
+            if context_id:
+                return await provider.send_text(instance_name=runtime, number=number, text=payload.content or "", context_message_id=context_id)
+            return await provider.send_text(instance_name=runtime, number=number, text=payload.content or "")
+        if payload.kind == "reaction":
+            assert payload.reaction is not None
+            return await provider.send_structured(
+                instance_name=runtime, number=number, message_type="reaction",
+                body={"message_id": payload.reaction.target.provider_message_id, "emoji": payload.reaction.emoji},
+            )
+        if payload.kind == "location":
+            assert payload.location is not None
+            location = payload.location
+            body: dict[str, Any] = {"latitude": location.latitude, "longitude": location.longitude}
+            if location.name:
+                body["name"] = location.name
+            if location.address:
+                body["address"] = location.address
+            return await provider.send_structured(instance_name=runtime, number=number, message_type="location", body=body, context_message_id=context_id)
+        if payload.kind == "contact":
+            cards = [
+                {
+                    "name": {"formatted_name": card.name, "first_name": card.name},
+                    "phones": [{"phone": card.phone, "wa_id": _evolution_number(card.phone), "type": "CELL"}],
+                    **({"org": {"company": card.organization}} if card.organization else {}),
+                }
+                for card in payload.contacts
+            ]
+            return await provider.send_structured(instance_name=runtime, number=number, message_type="contacts", body=cards, context_message_id=context_id)
         assert attachment is not None
+        if context_id:
+            media_bytes = await _download_attachment(attachment.url or "")
+            return await provider.send_media(
+                instance_name=runtime, number=number, media_base64=base64.b64encode(media_bytes).decode("ascii"),
+                media_type=payload.kind, mime_type=attachment.mime_type or "application/octet-stream",
+                file_name=attachment.filename or "file.bin", caption=payload.content or "", context_message_id=context_id,
+            )
         # Cloud API needs the bytes uploaded to Graph; the attachment URL is a short-lived Core delivery URL.
         payload = await _download_attachment(attachment.url or "")
         return await provider.send_media(
@@ -409,10 +489,61 @@ async def _download_attachment(url: str) -> bytes:
     return response.content
 
 
+_MEDIA_KINDS = frozenset({"image", "video", "audio", "document", "sticker"})
+_STRUCTURED_KINDS = frozenset({"reaction", "location", "contact"})
+_PROVIDER_OPERATIONS = {
+    "text": "canonical.outbound.sendText",
+    "reaction": "canonical.outbound.sendReaction",
+    "location": "canonical.outbound.sendLocation",
+    "contact": "canonical.outbound.sendContact",
+    "sticker": "canonical.outbound.sendSticker",
+}
+_DIRECT_JID_SUFFIXES = ("@s.whatsapp.net", "@lid", "@c.us")
+
+
+def _is_advisor_send(message: CanonicalOutboundMessage) -> bool:
+    """Core marks what a person wrote from the panel; the bot never sets it."""
+    return message.metadata.get("origin") == "advisor"
+
+
+def _chat_jid(candidate: str | None, *, number: str, is_group: bool) -> str:
+    """The chat a quoted or reacted message lives in. It can never point outside the recipient's chat kind."""
+    if is_group:
+        return number
+    value = str(candidate or "").strip()
+    if value and value.lower().endswith(_DIRECT_JID_SUFFIXES) and value.count("@") == 1:
+        return value
+    return f"{number}@s.whatsapp.net"
+
+
+def _evolution_quoted(message: CanonicalOutboundMessage, *, number: str, is_group: bool) -> dict[str, Any] | None:
+    from app.models.canonical_v2 import CanonicalOutboundV2
+    if isinstance(message, CanonicalOutboundV2) and message.replyTo:
+        quote = message.replyTo
+        return {"key": {"remoteJid": quote.chatExternalId, "id": quote.providerMessageId,
+                        "participant": quote.authorExternalId, "fromMe": quote.fromMe},
+                "message": {"conversation": quote.text}}
+    ref = message.message.reply_to
+    if ref is None:
+        return None
+    key: dict[str, Any] = {
+        "remoteJid": _chat_jid(ref.chat_external_id, number=number, is_group=is_group),
+        "id": ref.provider_message_id,
+        "fromMe": ref.from_me,
+    }
+    if is_group and ref.participant:
+        key["participant"] = ref.participant
+    return {"key": key, "message": {"conversation": ref.text or ""}}
+
+
 def _validate_whatsapp_message(message: CanonicalOutboundMessage) -> Any | None:
     kind = message.message.kind
     attachment = message.message.attachments[0] if message.message.attachments else None
-    if kind != "text" and (kind not in {"image", "video", "audio", "document"} or attachment is None or not (attachment.url or "").strip()):
+    if kind == "text" or kind in _STRUCTURED_KINDS:
+        if kind in _STRUCTURED_KINDS and attachment is not None:
+            raise CanonicalOutboundError("This message kind carries no attachment.", status_code=422, code="message_kind_unsupported")
+        return None
+    if kind not in _MEDIA_KINDS or attachment is None or not (attachment.url or "").strip():
         raise CanonicalOutboundError("Canonical media delivery requires an attachment URL.", status_code=422, code="message_kind_unsupported")
     return attachment
 

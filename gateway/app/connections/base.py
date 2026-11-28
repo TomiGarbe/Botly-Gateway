@@ -86,6 +86,9 @@ class Connection(Protocol):
     async def send_list(self, instance_name: str, payload: dict) -> dict:
         ...
 
+    async def send_message(self, instance_name: str, operation: str, payload: dict) -> dict:
+        ...
+
     async def check_whatsapp_numbers(self, instance_name: str, numbers: list[str]) -> list:
         ...
 

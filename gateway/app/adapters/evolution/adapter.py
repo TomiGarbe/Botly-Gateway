@@ -249,6 +249,15 @@ class EvolutionAdapter:
     async def send_list(self, instance_name: str, payload: dict) -> dict:
         return await self._client.request("POST", f"/message/sendList/{instance_name}", json=payload, retries=0)
 
+    # Evolution v2 message endpoints the canonical outbound may call. Anything else is refused.
+    SEND_OPERATIONS = frozenset({"sendReaction", "sendLocation", "sendContact", "sendSticker", "sendMedia"})
+
+    async def send_message(self, instance_name: str, operation: str, payload: dict) -> dict:
+        if operation not in self.SEND_OPERATIONS:
+            raise EvolutionError(message=f"Operación de envío no permitida: {operation}", status_code=422, retryable=False)
+        logger.info("message_send_requested", instance=instance_name, operation=operation)
+        return await self._client.request("POST", f"/message/{operation}/{instance_name}", json=payload, retries=0)
+
     async def configure_webhook(
         self,
         instance_name: str,

@@ -140,6 +140,17 @@ class ConnectionManager:
     ) -> dict:
         return await self.get(connection_type).send_list(instance_name, payload)
 
+    async def send_message(
+        self,
+        instance_name: str,
+        operation: str,
+        payload: dict,
+        *,
+        connection_type: ConnectionType | str | None = None,
+    ) -> dict:
+        """Reactions, locations, contacts, stickers and quoted media (allow-listed by the adapter)."""
+        return await self.get(connection_type).send_message(instance_name, operation, payload)
+
     async def check_whatsapp_numbers(
         self,
         instance_name: str,

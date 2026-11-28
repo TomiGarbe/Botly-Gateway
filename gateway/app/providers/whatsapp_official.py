@@ -48,15 +48,17 @@ class OfficialWhatsAppProvider:
         self._credentials = credentials or get_credential_manager()
         self._platform = platform or MetaPlatform()
 
-    async def send_text(self, *, instance_name: str, number: str, text: str) -> dict[str, Any]:
+    async def send_text(self, *, instance_name: str, number: str, text: str, context_message_id: str | None = None) -> dict[str, Any]:
         credential_info, access_token = _credentials_or_error(self._credentials, instance_name)
 
-        payload = {
+        payload: dict[str, Any] = {
             "messaging_product": "whatsapp",
             "to": number,
             "type": "text",
             "text": {"body": text},
         }
+        if context_message_id:
+            payload["context"] = {"message_id": context_message_id}
         logger.info(
             "meta_whatsapp_send_payload",
             instance=instance_name,
@@ -105,6 +107,7 @@ class OfficialWhatsAppProvider:
         mime_type: str,
         file_name: str,
         caption: str = "",
+        context_message_id: str | None = None,
     ) -> dict[str, Any]:
         """Upload browser media to Graph and send its id through Cloud API."""
         credential_info, access_token = _credentials_or_error(self._credentials, instance_name)
@@ -132,6 +135,8 @@ class OfficialWhatsAppProvider:
         if media_type == "document" and file_name:
             media_payload["filename"] = file_name
         payload = {"messaging_product": "whatsapp", "to": number, "type": media_type, media_type: media_payload}
+        if context_message_id:
+            payload["context"] = {"message_id": context_message_id}
         response = await self._platform.request(
             "POST",
             f"/{credential_info.phone_number_id}/messages",
@@ -144,6 +149,38 @@ class OfficialWhatsAppProvider:
         message_id = str(first.get("id") or "").strip()
         if not message_id:
             raise MetaPlatformError("Meta aceptó el archivo pero no devolvió el id del mensaje.", status_code=502)
+        return {"ok": True, "provider": "meta_whatsapp", "messageId": message_id, "status": "accepted", "meta": response}
+
+    _STRUCTURED_TYPES = frozenset({"reaction", "location", "contacts"})
+
+    async def send_structured(
+        self,
+        *,
+        instance_name: str,
+        number: str,
+        message_type: str,
+        body: Any,
+        context_message_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Reaction, location or contact cards: Cloud API messages without media."""
+        if message_type not in self._STRUCTURED_TYPES:
+            raise MetaPlatformError("Tipo de mensaje no soportado.", status_code=422)
+        credential_info, access_token = _credentials_or_error(self._credentials, instance_name)
+        payload: dict[str, Any] = {"messaging_product": "whatsapp", "to": number, "type": message_type, message_type: body}
+        if context_message_id:
+            payload["context"] = {"message_id": context_message_id}
+        response = await self._platform.request(
+            "POST",
+            f"/{credential_info.phone_number_id}/messages",
+            headers={"Authorization": f"Bearer {access_token}"},
+            json=payload,
+            log_response=True,
+        )
+        messages = response.get("messages") if isinstance(response, dict) else None
+        first = messages[0] if isinstance(messages, list) and messages and isinstance(messages[0], dict) else {}
+        message_id = str(first.get("id") or "").strip()
+        if not message_id:
+            raise MetaPlatformError("Meta aceptó el mensaje pero no devolvió su id.", status_code=502)
         return {"ok": True, "provider": "meta_whatsapp", "messageId": message_id, "status": "accepted", "meta": response}
 
 

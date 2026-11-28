@@ -172,6 +172,9 @@ class CloudConnection(Connection):
     async def send_list(self, instance_name: str, payload: dict) -> dict:
         raise self._unsupported("send_list")
 
+    async def send_message(self, instance_name: str, operation: str, payload: dict) -> dict:
+        raise self._unsupported("send_message")
+
     async def check_whatsapp_numbers(self, instance_name: str, numbers: list[str]) -> list:
         raise self._unsupported("check_whatsapp_numbers")
 

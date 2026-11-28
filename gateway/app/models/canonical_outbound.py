@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, model_validator
 
 ProviderCode = Literal["evolution", "meta"]
 ChannelType = Literal["whatsapp", "instagram"]
-MessageKind = Literal["text", "image", "video", "audio", "document", "sticker", "reaction", "unknown"]
+MessageKind = Literal["text", "image", "video", "audio", "document", "sticker", "reaction", "location", "contact", "unknown"]
 
 
 class _CanonicalModel(BaseModel):
@@ -45,15 +45,57 @@ class CanonicalRecipient(_CanonicalModel):
     external_id: StrictStr = Field(alias="externalId", min_length=1, max_length=255)
 
 
+class CanonicalMessageRef(_CanonicalModel):
+    """A message already in the chat, by the provider's own id (a reply or a reaction target)."""
+    provider_message_id: StrictStr = Field(alias="providerMessageId", min_length=1, max_length=255)
+    from_me: bool = Field(default=False, alias="fromMe")
+    # The chat id the provider used for that message (e.g. an @lid JID); the recipient is used when empty.
+    chat_external_id: StrictStr | None = Field(default=None, alias="chatExternalId", max_length=255)
+    # Group author of the referenced message (its JID); direct chats leave it empty.
+    participant: StrictStr | None = Field(default=None, max_length=255)
+    text: StrictStr | None = Field(default=None, max_length=4096)
+
+
+class CanonicalReaction(_CanonicalModel):
+    target: CanonicalMessageRef
+    # An empty emoji removes the reaction, as WhatsApp does.
+    emoji: StrictStr = Field(max_length=32)
+
+
+class CanonicalLocation(_CanonicalModel):
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    name: StrictStr | None = Field(default=None, max_length=255)
+    address: StrictStr | None = Field(default=None, max_length=1024)
+
+
+class CanonicalContactCard(_CanonicalModel):
+    name: StrictStr = Field(min_length=1, max_length=255)
+    phone: StrictStr = Field(min_length=6, max_length=32, pattern=r"^\+?[0-9 ()\-]{6,32}$")
+    organization: StrictStr | None = Field(default=None, max_length=255)
+
+
 class CanonicalOutboundPayload(_CanonicalModel):
     kind: MessageKind
     content: StrictStr | None = None
     attachments: list[CanonicalAttachment] = Field(default_factory=list)
+    reply_to: CanonicalMessageRef | None = Field(default=None, alias="replyTo")
+    reaction: CanonicalReaction | None = None
+    location: CanonicalLocation | None = None
+    contacts: list[CanonicalContactCard] = Field(default_factory=list, max_length=5)
 
     @model_validator(mode="after")
     def _requires_content_for_text(self) -> "CanonicalOutboundPayload":
         if self.kind == "text" and not (self.content or "").strip():
             raise ValueError("message.content is required for text messages")
+        if (self.kind == "reaction") != (self.reaction is not None):
+            raise ValueError("message.reaction is required for reaction messages, and only for them")
+        if (self.kind == "location") != (self.location is not None):
+            raise ValueError("message.location is required for location messages, and only for them")
+        if (self.kind == "contact") != bool(self.contacts):
+            raise ValueError("message.contacts is required for contact messages, and only for them")
+        if self.kind == "reaction" and self.reply_to is not None:
+            raise ValueError("A reaction cannot quote a message")
         return self
 
 

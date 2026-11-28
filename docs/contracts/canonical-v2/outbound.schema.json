@@ -12,6 +12,8 @@
             "document",
             "sticker",
             "reaction",
+            "location",
+            "contact",
             "unknown"
           ],
           "title": "Kind",
@@ -93,6 +95,153 @@
       "title": "CanonicalAttachment",
       "type": "object"
     },
+    "CanonicalContactCard": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 255,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "phone": {
+          "maxLength": 32,
+          "minLength": 6,
+          "pattern": "^\\+?[0-9 ()\\-]{6,32}$",
+          "title": "Phone",
+          "type": "string"
+        },
+        "organization": {
+          "anyOf": [
+            {
+              "maxLength": 255,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Organization"
+        }
+      },
+      "required": [
+        "name",
+        "phone"
+      ],
+      "title": "CanonicalContactCard",
+      "type": "object"
+    },
+    "CanonicalLocation": {
+      "additionalProperties": false,
+      "properties": {
+        "latitude": {
+          "maximum": 90.0,
+          "minimum": -90.0,
+          "title": "Latitude",
+          "type": "number"
+        },
+        "longitude": {
+          "maximum": 180.0,
+          "minimum": -180.0,
+          "title": "Longitude",
+          "type": "number"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "maxLength": 255,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "address": {
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Address"
+        }
+      },
+      "required": [
+        "latitude",
+        "longitude"
+      ],
+      "title": "CanonicalLocation",
+      "type": "object"
+    },
+    "CanonicalMessageRef": {
+      "additionalProperties": false,
+      "description": "A message already in the chat, by the provider's own id (a reply or a reaction target).",
+      "properties": {
+        "providerMessageId": {
+          "maxLength": 255,
+          "minLength": 1,
+          "title": "Providermessageid",
+          "type": "string"
+        },
+        "fromMe": {
+          "default": false,
+          "title": "Fromme",
+          "type": "boolean"
+        },
+        "chatExternalId": {
+          "anyOf": [
+            {
+              "maxLength": 255,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Chatexternalid"
+        },
+        "participant": {
+          "anyOf": [
+            {
+              "maxLength": 255,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Participant"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text"
+        }
+      },
+      "required": [
+        "providerMessageId"
+      ],
+      "title": "CanonicalMessageRef",
+      "type": "object"
+    },
     "CanonicalOutboundChannel": {
       "additionalProperties": false,
       "properties": {
@@ -138,6 +287,8 @@
             "document",
             "sticker",
             "reaction",
+            "location",
+            "contact",
             "unknown"
           ],
           "title": "Kind",
@@ -161,12 +312,72 @@
           },
           "title": "Attachments",
           "type": "array"
+        },
+        "replyTo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CanonicalMessageRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "reaction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CanonicalReaction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "location": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CanonicalLocation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "contacts": {
+          "items": {
+            "$ref": "#/$defs/CanonicalContactCard"
+          },
+          "maxItems": 5,
+          "title": "Contacts",
+          "type": "array"
         }
       },
       "required": [
         "kind"
       ],
       "title": "CanonicalOutboundPayload",
+      "type": "object"
+    },
+    "CanonicalReaction": {
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/CanonicalMessageRef"
+        },
+        "emoji": {
+          "maxLength": 32,
+          "title": "Emoji",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "emoji"
+      ],
+      "title": "CanonicalReaction",
       "type": "object"
     },
     "CanonicalTrace": {
