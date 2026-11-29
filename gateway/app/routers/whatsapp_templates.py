@@ -15,6 +15,8 @@ from app.models.whatsapp_templates import (
 )
 from app.services.canonical_outbound import CanonicalOutboundError, resolve_channel_record
 from app.services.connection_registry import get_connection_registry
+from app.services.credential_manager import get_credential_manager
+from app.services.waba_ownership import WABA_SHARED_ACROSS_CLIENTS, waba_is_shared_across_clients
 from app.services.whatsapp_templates import TemplateError, get_whatsapp_template_service
 
 router = APIRouter(prefix="/v2/channels", tags=["whatsapp-templates"])
@@ -48,6 +50,12 @@ def _resolve_instance(request: Request, channel_id: str, version: str | None) ->
                      "Las plantillas sólo existen en canales de WhatsApp de Meta (API oficial).")
     if not runtime_name:
         raise _error(422, "provider_credentials_missing", "El canal no tiene una instancia de WhatsApp asociada.")
+    info = get_credential_manager().get_official_credentials_info(runtime_name)
+    waba_id = str(getattr(info, "business_account_id", "") or "").strip()
+    if waba_id and waba_is_shared_across_clients(waba_id):
+        raise _error(409, WABA_SHARED_ACROSS_CLIENTS,
+                     "La cuenta de WhatsApp Business de este canal está vinculada a más de un cliente; "
+                     "las plantillas quedan bloqueadas hasta resolverlo.")
     return runtime_name
 
 

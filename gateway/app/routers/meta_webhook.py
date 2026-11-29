@@ -25,7 +25,7 @@ from app.services.audit import audit_event
 from app.services.credential_manager import get_credential_manager
 from app.services.event_pipeline import process_incoming_webhook
 from app.services.connections import get_connection_service
-from app.services.connection_registry import get_connection_registry
+from app.services.waba_ownership import waba_connections, waba_is_shared_across_clients
 from app.services.instagram_webhook import InstagramWebhookError, process_instagram_webhook
 from app.services.normalization import save_event, save_pipeline_event
 from app.services.whatsapp_template_events import TEMPLATE_WEBHOOK_FIELDS, template_events_for_instances
@@ -413,26 +413,22 @@ async def _process_cloud_event(
     return "queued"
 
 
-def _template_instances(waba_id: str, *, request_id: str) -> list[str]:
-    """Registered Gateway connections on the WABA; stale credentials of removed connections are skipped."""
-    registry = get_connection_registry()
-    instances: list[str] = []
-    clients: set[str] = set()
-    for name in get_credential_manager().find_instances_by_business_account_id(waba_id):
-        record = registry.connection_record(name)
-        if not isinstance(record, dict) or (record.get("provider_id"), record.get("channel_id")) != ("meta", "whatsapp"):
-            continue
-        instances.append(name)
-        clients.add(str(record.get("client_id") or ""))
-    if len(clients) > 1:
-        logger.warning("meta_template_waba_shared_by_clients", request_id=request_id, waba_id=waba_id, clients=len(clients))
-        audit_event("meta_template_waba_shared_by_clients", wabaId=waba_id, clients=len(clients))
-    return instances
+def _template_instances(waba_id: str, *, request_id: str) -> list[str] | None:
+    """Registered connections on the WABA (None if none); [] if the WABA spans clients, so nothing crosses them."""
+    connections = waba_connections(waba_id)
+    if not connections:
+        return None
+    if waba_is_shared_across_clients(waba_id, connections=connections):
+        logger.warning("meta_template_webhook_blocked_shared_waba", request_id=request_id, waba_id=waba_id)
+        return []
+    return sorted(connections)
 
 
 def _forward_template_change(*, field: str, value: dict[str, Any], waba_id: str, entry_time: Any, request_id: str) -> int | None:
     """Queue one template event per channel on the WABA; the number queued, or None if no channel has it."""
     instances = _template_instances(waba_id, request_id=request_id)
+    if instances == []:
+        return 0
     if not instances:
         logger.warning("meta_template_webhook_unmapped", request_id=request_id, waba_id=waba_id or None, field=field)
         audit_event("meta_webhook_template_unmapped", wabaId=waba_id or None, field=field)

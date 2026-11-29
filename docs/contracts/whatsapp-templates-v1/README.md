@@ -18,6 +18,18 @@ El Gateway valida, traduce y habla con Meta usando el `waba_id` y el token guard
 - Header obligatorio: `X-Botly-Contract-Version: whatsapp-templates-v1` (si falta o difiere: `400`).
 - Sólo conexiones `meta/whatsapp`. Evolution o Instagram: `422 provider_not_supported`.
 - Las plantillas son de la WABA: dos canales sobre la misma WABA ven y comparten las mismas plantillas.
+- **Una WABA, un cliente** (decisión del owner, 2026-11-29). Un cliente puede tener varios números de la misma
+  WABA, pero una WABA no puede quedar en conexiones de dos clientes:
+  - Alta por Embedded Signup (`POST /meta/signup/complete`) o alta manual de Cloud (`POST /instances/`) con una
+    WABA que ya tiene una conexión registrada de otro cliente: `409 waba_already_linked`, antes de llamar a Meta.
+    El mensaje no dice de qué cliente es. Reconectar la misma instancia está permitido.
+  - Conexiones que ya estaban en ese caso: las rutas de plantillas responden `409 waba_shared_across_clients` y
+    los eventos de plantilla de esa WABA no se reenvían a nadie, hasta que un operador lo resuelva.
+  - Las credenciales que quedaron de una conexión borrada no cuentan. Sí cuentan una conexión legacy sin registro
+    (para el cliente de migración) y un alta de Meta en curso (`onboarding`/`provisioning`) de otro cliente que ya
+    declaró esa WABA.
+  - El chequeo se repite justo antes de guardar las credenciales; no hay un bloqueo atómico entre dos altas
+    simultáneas.
 
 ## 1. Forma de error (todas las rutas nuevas y los errores nuevos de envío)
 
@@ -42,6 +54,7 @@ de Meta (sin tokens), útil para mostrar el motivo de un rechazo al crear.
 | 422 | `template_invalid` | Validación local del Gateway (ver §2) |
 | 422 | `template_rejected_by_provider` | Meta rechazó la creación (contenido, formato, ejemplos) |
 | 409 | `template_already_exists` | Ya existe ese nombre + idioma en la WABA |
+| 409 | `waba_shared_across_clients` | La WABA del canal está en conexiones de más de un cliente (ver §0) |
 | 404 | `template_not_found` | Consulta o borrado de una plantilla inexistente |
 | 429 | `provider_rate_limited` | Errores 4, 80007, 130429 |
 | 502/504 | `provider_unavailable` | Meta 5xx, timeout o transporte |
@@ -194,8 +207,8 @@ Cambio de categoría: `subtype: "template_category"`, `eventType: "whatsapp.temp
   `template.sync` con `GET` cada 15 min para las que siguen `pending`.
 - Sólo se entrega a conexiones registradas de Meta/WhatsApp; las credenciales que quedaron de una conexión
   borrada no reciben eventos. Una WABA sin canales se cuenta como `unmapped` y no se reenvía.
-- Si una WABA aparece en conexiones de más de un cliente, se entrega igual (las plantillas son de la WABA) y se
-  registra el evento de auditoría `meta_template_waba_shared_by_clients`.
+- Si una WABA aparece en conexiones de más de un cliente, no se entrega a ninguna (ver §0) y se registra el
+  evento de auditoría `meta_template_waba_shared_by_clients`.
 
 ## 7. Requisito de configuración en Meta (owner)
 

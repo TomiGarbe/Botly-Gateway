@@ -16,6 +16,7 @@ from app.services.meta import get_meta_onboarding_orchestrator
 from app.platforms.meta import MetaPlatformError
 from app.services.authorization import require_reviewer_connection_access
 from app.services.authorization import require_reviewer_client_access
+from app.services.waba_ownership import WabaAlreadyLinkedError, client_for_instance, ensure_waba_available
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/meta/signup", tags=["meta-signup"])
@@ -35,6 +36,15 @@ async def _request_coexistence_sync(instance_name: str) -> None:
         logger.warning("cloud_coexistence_sync_failed", instance=instance_name, error=type(exc).__name__)
 
 
+def _ensure_waba_available(waba_id: str, *, client_id: str, instance_name: str) -> None:
+    """Checked before any Meta call: a WABA belongs to one client."""
+    try:
+        ensure_waba_available(waba_id, client_id=client_id, instance_name=instance_name)
+    except WabaAlreadyLinkedError as exc:
+        logger.warning("meta_signup_waba_already_linked", instance=instance_name)
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail()) from exc
+
+
 @router.post("/complete", status_code=status.HTTP_201_CREATED)
 async def complete_signup(body: MetaSignupCompleteRequest, request: Request):
     orchestrator = get_meta_onboarding_orchestrator()
@@ -50,6 +60,7 @@ async def complete_signup(body: MetaSignupCompleteRequest, request: Request):
             if setup.get("state") not in {"onboarding", "provisioning", "failed"}:
                 raise HTTPException(status_code=409, detail="Connection setup is not active")
             instance_name = str(setup["runtime_name"])
+            _ensure_waba_available(body.business_account_id, client_id=str(setup["client_id"]), instance_name=instance_name)
             setup_service.begin_meta_provisioning(
                 str(setup["id"]),
                 phone_number_id=body.phone_number_id,
@@ -67,6 +78,9 @@ async def complete_signup(body: MetaSignupCompleteRequest, request: Request):
         instance_name = body.instance_name
     if not instance_name:
         raise HTTPException(status_code=422, detail="Connection target is required")
+    owner_client = str(setup["client_id"]) if setup is not None else client_for_instance(instance_name)
+    if setup is None:
+        _ensure_waba_available(body.business_account_id, client_id=owner_client, instance_name=instance_name)
     try:
         completion = await orchestrator.run(
             instance_name=instance_name,
@@ -75,7 +89,13 @@ async def complete_signup(body: MetaSignupCompleteRequest, request: Request):
             business_account_id=body.business_account_id,
             session_info=body.session_info,
             registration_pin=body.registration_pin,
+            before_persist=lambda waba_id: ensure_waba_available(waba_id, client_id=owner_client, instance_name=instance_name),
         )
+    except WabaAlreadyLinkedError as exc:
+        if setup is not None:
+            setup_service.mark_meta_failed(str(setup["id"]))
+        logger.warning("meta_signup_waba_already_linked", instance=instance_name)
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail()) from exc
     except MetaPlatformError as exc:
         if setup is not None:
             setup_service.mark_meta_failed(str(setup["id"]))

@@ -584,8 +584,10 @@ def test_text_send_with_revoked_token_reports_auth(tmp_path, sender) -> None:
 def registered(monkeypatch):
     records = {name: {"id": name, "legacy_name": name, "provider_id": "meta", "channel_id": "whatsapp", "client_id": "client_1"}
                for name in ("cloud_a", "cloud_b", "cloud_c")}
-    registry = SimpleNamespace(connection_record=lambda name: records.get(name))
-    monkeypatch.setattr(meta_webhook, "get_connection_registry", lambda: registry)
+    registry = SimpleNamespace(connection_record=lambda name: records.get(name), is_deleted_legacy_name=lambda name: True,
+                               setup_records=lambda: [])
+    from app.services import waba_ownership
+    monkeypatch.setattr(waba_ownership, "get_connection_registry", lambda: registry)
     return records
 
 
@@ -612,3 +614,175 @@ def test_template_quick_reply_tap_keeps_the_payload() -> None:
     reply = data["message"]["interactiveResponseMessage"]
     assert reply["body"]["text"] == "Dar de baja"
     assert json.loads(reply["nativeFlowResponseMessage"]["paramsJson"]) == {"id": "optout", "title": "Dar de baja"}
+
+
+# --- One WABA, one client ------------------------------------------------------
+
+class _OwnershipCredentials:
+    def __init__(self, links: dict[str, str]) -> None:
+        self.links = links  # instance -> waba
+
+    def find_instances_by_business_account_id(self, waba_id):
+        return sorted(name for name, waba in self.links.items() if waba == waba_id)
+
+    def get_official_credentials_info(self, name):
+        waba = self.links.get(name)
+        return SimpleNamespace(business_account_id=waba, phone_number_id="p") if waba else None
+
+
+@pytest.fixture
+def ownership(monkeypatch):
+    from app.services import waba_ownership
+    state = SimpleNamespace(
+        records={"cloud_a": {"provider_id": "meta", "channel_id": "whatsapp", "client_id": "client_a"}},
+        credentials=_OwnershipCredentials({"cloud_a": "waba_1"}),
+    )
+    state.deleted = {"cloud_gone"}
+    state.setups = []
+    monkeypatch.setattr(waba_ownership, "get_connection_registry",
+                        lambda: SimpleNamespace(connection_record=lambda name: state.records.get(name),
+                                                is_deleted_legacy_name=lambda name: name in state.deleted,
+                                                setup_records=lambda: state.setups))
+    monkeypatch.setattr(waba_ownership, "get_credential_manager", lambda: state.credentials)
+    return state
+
+
+def test_waba_of_another_client_cannot_be_linked(ownership) -> None:
+    from app.services.waba_ownership import WabaAlreadyLinkedError, ensure_waba_available
+
+    with pytest.raises(WabaAlreadyLinkedError) as raised:
+        ensure_waba_available("waba_1", client_id="client_b", instance_name="cloud_new")
+    assert raised.value.detail()["code"] == "waba_already_linked"
+    assert "client_a" not in str(raised.value.detail()) and "cloud_a" not in str(raised.value.detail())
+    # Same client, a reconnection of the same instance, or a different WABA are fine.
+    ensure_waba_available("waba_1", client_id="client_a", instance_name="cloud_new")
+    ensure_waba_available("waba_1", client_id="client_b", instance_name="cloud_a")
+    ensure_waba_available("waba_2", client_id="client_b", instance_name="cloud_new")
+    # Credentials of a deleted connection do not hold the WABA.
+    ownership.records.clear()
+    ownership.deleted.add("cloud_a")
+    ensure_waba_available("waba_1", client_id="client_b", instance_name="cloud_new")
+
+
+def test_legacy_instance_without_record_still_holds_its_waba(ownership, monkeypatch) -> None:
+    from app.services import waba_ownership
+    monkeypatch.setattr(waba_ownership, "_legacy_client_id", lambda: "client_legacy")
+    ownership.records.clear()  # cloud_a has credentials but never got a registry record
+
+    with pytest.raises(waba_ownership.WabaAlreadyLinkedError):
+        waba_ownership.ensure_waba_available("waba_1", client_id="client_b", instance_name="cloud_new")
+    waba_ownership.ensure_waba_available("waba_1", client_id="client_legacy", instance_name="cloud_new")
+
+
+def test_signup_rechecks_the_waba_right_before_saving_credentials(ownership, monkeypatch) -> None:
+    from app.routers import meta_signup
+
+    async def run(**kwargs):
+        # Another client linked the WABA while Meta was being called.
+        ownership.records["cloud_a"]["client_id"] = "client_x"
+        kwargs["before_persist"]("waba_1")
+        raise AssertionError("credentials must not be saved")
+
+    failed = []
+    setups = SimpleNamespace(
+        raw=lambda setup_id: {"id": setup_id, "client_id": "client_a", "provider_id": "meta", "state": "onboarding", "runtime_name": "cloud_new"},
+        begin_meta_provisioning=lambda *args, **kwargs: None,
+        mark_meta_failed=failed.append,
+    )
+    monkeypatch.setattr(auth_middleware, "get_settings", lambda: SimpleNamespace(gateway_api_key="global-token"))
+    monkeypatch.setattr(meta_signup, "get_meta_onboarding_orchestrator", lambda: SimpleNamespace(run=run))
+    monkeypatch.setattr(meta_signup, "get_connection_setup_service", lambda: setups)
+    monkeypatch.setattr(meta_signup, "require_reviewer_client_access", lambda request, client_id: None)
+
+    response = TestClient(app).post("/meta/signup/complete", headers={"x-api-key": "global-token"},
+                                    json={"setup_id": "setup_1", "code": "oauth-code-123", "business_account_id": "waba_1"})
+
+    assert (response.status_code, response.json()["detail"]["code"]) == (409, "waba_already_linked")
+    assert failed == ["setup_1"]
+
+
+def test_signup_rejects_waba_of_another_client_before_calling_meta(ownership, monkeypatch) -> None:
+    from app.routers import meta_signup
+
+    orchestrator = SimpleNamespace(run=AsyncMock())
+    setups = SimpleNamespace(
+        raw=lambda setup_id: {"id": setup_id, "client_id": "client_b", "provider_id": "meta", "state": "onboarding", "runtime_name": "cloud_new"},
+        begin_meta_provisioning=AsyncMock(),
+    )
+    monkeypatch.setattr(auth_middleware, "get_settings", lambda: SimpleNamespace(gateway_api_key="global-token"))
+    monkeypatch.setattr(meta_signup, "get_meta_onboarding_orchestrator", lambda: orchestrator)
+    monkeypatch.setattr(meta_signup, "get_connection_setup_service", lambda: setups)
+    monkeypatch.setattr(meta_signup, "require_reviewer_client_access", lambda request, client_id: None)
+
+    response = TestClient(app).post("/meta/signup/complete", headers={"x-api-key": "global-token"},
+                                    json={"setup_id": "setup_1", "code": "oauth-code-123", "business_account_id": "waba_1"})
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "waba_already_linked"
+    assert "client_a" not in response.text
+    orchestrator.run.assert_not_awaited()
+    setups.begin_meta_provisioning.assert_not_called()
+
+
+def test_manual_cloud_instance_rejects_waba_of_another_client(ownership, monkeypatch) -> None:
+    from app.routers import instances
+
+    create = AsyncMock()
+    monkeypatch.setattr(auth_middleware, "get_settings", lambda: SimpleNamespace(gateway_api_key="global-token"))
+    monkeypatch.setattr(instances, "get_feature_service", lambda: SimpleNamespace(connection_type_enabled=lambda kind: True))
+    monkeypatch.setattr(instances._connection_manager, "create", create)
+    from app.services import waba_ownership
+    monkeypatch.setattr(waba_ownership, "_legacy_client_id", lambda: "client_legacy")
+
+    response = TestClient(app).post("/instances/", headers={"x-api-key": "global-token"}, json={
+        "instance_name": "cloud_new", "connection_type": "cloud", "token": "t", "phone_number_id": "p", "business_id": "waba_1"})
+
+    assert (response.status_code, response.json()["detail"]["code"]) == (409, "waba_already_linked")
+    create.assert_not_awaited()
+
+
+def test_templates_blocked_on_a_waba_shared_by_two_clients(api, ownership, monkeypatch) -> None:
+    ownership.records["cloud_runtime"] = {"provider_id": "meta", "channel_id": "whatsapp", "client_id": "client_b"}
+    ownership.credentials.links["cloud_runtime"] = "waba_1"
+    monkeypatch.setattr(templates_router, "get_credential_manager", lambda: ownership.credentials)
+
+    response = api.client.get(f"/v2/channels/{CHANNEL_ID}/templates", headers=api.auth)
+
+    assert (response.status_code, response.json()["detail"]["code"]) == (409, "waba_shared_across_clients")
+    assert "client_a" not in response.text
+    assert api.service.calls == []
+
+
+def test_template_events_never_cross_clients(webhook, registered) -> None:
+    registered["cloud_b"]["client_id"] = "client_2"
+    payload = {"object": "whatsapp_business_account", "entry": [{"id": "waba_1", "time": 1, "changes": [{
+        "field": "message_template_status_update", "value": {"event": "APPROVED", "message_template_id": 1}}]}]}
+
+    response = _post_meta(payload)
+
+    assert (response.json()["templates"], response.json()["unmapped"]) == (0, 0)
+    webhook.assert_not_awaited()
+
+
+def test_legacy_rows_without_provider_hold_their_waba(ownership, monkeypatch) -> None:
+    from app.services import waba_ownership
+    monkeypatch.setattr(waba_ownership, "_legacy_client_id", lambda: "client_legacy")
+    ownership.records["cloud_a"] = {"legacy_name": "cloud_a", "client_id": "client_legacy"}  # migrated row: no provider_id
+
+    with pytest.raises(waba_ownership.WabaAlreadyLinkedError):
+        waba_ownership.ensure_waba_available("waba_1", client_id="client_b", instance_name="cloud_new")
+
+
+def test_another_clients_setup_in_progress_holds_the_waba(ownership) -> None:
+    from app.services import waba_ownership
+    ownership.records.clear()
+    ownership.deleted.add("cloud_a")
+    ownership.setups.append({"provider_id": "meta", "state": "provisioning", "client_id": "client_x", "runtime_name": "cloud_x",
+                             "external_resources": [{"kind": "meta_business_account", "identifier": "waba_1"}]})
+
+    with pytest.raises(waba_ownership.WabaAlreadyLinkedError):
+        waba_ownership.ensure_waba_available("waba_1", client_id="client_b", instance_name="cloud_new")
+    # The setup itself, and a finished or failed one, do not block.
+    waba_ownership.ensure_waba_available("waba_1", client_id="client_b", instance_name="cloud_x")
+    ownership.setups[0]["state"] = "failed"
+    waba_ownership.ensure_waba_available("waba_1", client_id="client_b", instance_name="cloud_new")
