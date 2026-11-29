@@ -144,6 +144,8 @@ class CanonicalOutboundService:
             raise CanonicalOutboundError("Group responses require the source message quote.", status_code=422, code="group_quote_required")
         if is_group and not advisor and (message.message.kind != "text" or message.message.attachments):
             raise CanonicalOutboundError("Group outbound supports text only.", status_code=422, code="message_kind_unsupported")
+        if is_group and advisor and (message.message.kind not in _ADVISOR_GROUP_KINDS or message.message.attachments):
+            raise CanonicalOutboundError("Advisor group messages support text, location, contact and reaction only.", status_code=422, code="message_kind_unsupported")
         if not is_group and connection.channel_type == "whatsapp" and "@g.us" in message.recipient.external_id.lower():
             raise CanonicalOutboundError("Group destination requires explicit canonical-v2 group recipient.", status_code=422, code="group_contract_required")
         transport = (connection.provider, connection.channel_type)
@@ -499,6 +501,10 @@ _PROVIDER_OPERATIONS = {
     "sticker": "canonical.outbound.sendSticker",
 }
 _DIRECT_JID_SUFFIXES = ("@s.whatsapp.net", "@lid", "@c.us")
+
+
+# What an advisor may send to a group from the panel: no files until Core stores group media.
+_ADVISOR_GROUP_KINDS = frozenset({"text", "location", "contact", "reaction"})
 
 
 def _is_advisor_send(message: CanonicalOutboundMessage) -> bool:

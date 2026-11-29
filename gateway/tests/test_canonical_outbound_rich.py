@@ -268,3 +268,17 @@ def test_advisor_cannot_write_in_an_unauthorized_group(harness, tmp_path):  # no
     with pytest.raises(CanonicalOutboundError) as denied:
         asyncio.run(service.deliver(message=message, authenticated_instance="synthetic-instance"))
     assert denied.value.code == "group_not_authorized"
+
+
+def test_advisor_cannot_send_files_to_a_group(harness, tmp_path):  # noqa: F811
+    registry, _record, policy, *_ = harness
+    manager = _EvolutionManager()
+    service = CanonicalOutboundService(registry=registry, connection_manager=manager,
+                                       attempt_store=OutboundProviderAttemptStore(tmp_path / "attempts.json"))
+    image = [{"kind": "image", "url": "https://core.example/files/i?token=t", "mimeType": "image/jpeg", "filename": "i.jpg"}]
+    for payload in ({"kind": "image", "attachments": image}, {"kind": "sticker", "attachments": STICKER}):
+        message = _group(policy, replyTo=None, metadata={"origin": "advisor"}, message=payload)
+        with pytest.raises(CanonicalOutboundError) as denied:
+            asyncio.run(service.deliver(message=message, authenticated_instance="synthetic-instance"))
+        assert denied.value.code == "message_kind_unsupported"
+    assert manager.calls == []
