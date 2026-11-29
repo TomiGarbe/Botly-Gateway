@@ -730,3 +730,18 @@ def test_live_group_media_is_indexed_and_attached_but_history_is_not(harness, mo
     assert attachment['mimeType'].startswith('audio/ogg') and attachment['size'] == 4096
     history = groups.projection(payload, normalize_webhook(payload), record, policy)
     assert 'attachments' not in history['message']
+
+
+def test_a_participant_reaction_points_at_the_message_it_reacts_to(harness):
+    registry, record, policy, store, dispatcher = harness
+    payload = {'event': 'messages.upsert', 'instance': 'synthetic-instance', 'data': {
+        'key': {'id': 'synthetic-reaction', 'remoteJid': 'synthetic-team@g.us', 'participant': 'author-a@lid', 'fromMe': False},
+        'pushName': 'Synthetic author', 'messageTimestamp': 1790000000,
+        'message': {'reactionMessage': {'key': {'id': 'synthetic-target', 'remoteJid': 'synthetic-team@g.us',
+                                                'participant': 'author-b@lid', 'fromMe': False}, 'text': '👍'}}}}
+    assert groups.ingest_group(payload, normalize_webhook(payload)) == 'group_queued'
+    message = store.list()[-1]['canonicalEvent']['message']
+    assert message['kind'] == 'reaction'
+    assert message['quoted'] == {'providerMessageId': 'synthetic-target',
+                                 'author': {'externalId': 'author-b@lid', 'displayName': None},
+                                 'chatExternalId': 'synthetic-team@g.us'}

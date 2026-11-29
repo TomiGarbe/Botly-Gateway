@@ -75,6 +75,12 @@ def projection(payload, normalized, record, policy, *, with_media=False):
             'url': f"{_resolve_public_gateway_base_url()}/instances/{record['legacy_name']}/media/{media['id']}",
             'mimeType': media.get('mimeType'), 'fileName': media.get('fileName'), 'size': media.get('fileSize'),
         }]
+    reaction_key = (((data.get('message') or {}).get('reactionMessage') or {}).get('key') or {})
+    if event['message']['kind'] == 'reaction' and reaction_key.get('id'):
+        # A reaction points at the message it reacts to; the contract's quote is that pointer.
+        event['message']['quoted'] = {'providerMessageId': reaction_key.get('id'),
+                                      'author': {'externalId': reaction_key.get('participant') or None, 'displayName': None},
+                                      'chatExternalId': reaction_key.get('remoteJid') or group_id}
     projected = CanonicalInboundV2.model_validate(event).model_dump()
     if projected['message']['attachments'] is None:
         # Omitted rather than null: text events stay byte-identical for Cores without media support.
