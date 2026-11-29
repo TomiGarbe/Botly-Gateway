@@ -22,9 +22,12 @@ El Gateway valida, traduce y habla con Meta usando el `waba_id` y el token guard
   WABA, pero una WABA no puede quedar en conexiones de dos clientes:
   - Alta por Embedded Signup (`POST /meta/signup/complete`) o alta manual de Cloud (`POST /instances/`) con una
     WABA que ya tiene una conexión registrada de otro cliente: `409 waba_already_linked`, antes de llamar a Meta.
-    El mensaje no dice de qué cliente es. Reconectar la misma instancia está permitido.
+    El mensaje no dice de qué cliente es. Reconectar la misma instancia está permitido mientras la WABA no esté compartida.
   - Conexiones que ya estaban en ese caso: las rutas de plantillas responden `409 waba_shared_across_clients` y
-    los eventos de plantilla de esa WABA no se reenvían a nadie, hasta que un operador lo resuelva.
+    los eventos de plantilla de esa WABA no se reenvían a nadie, hasta que un operador lo resuelva. Mientras
+    tanto, cualquier alta o reconexión sobre esa WABA también recibe `409 waba_already_linked`. El Gateway no
+    resuelve este caso solo: lo resuelve un operador, dejando la WABA en conexiones de un único cliente
+    (decisión del owner, 2026-11-29: hoy no hay WABAs compartidas).
   - Las credenciales que quedaron de una conexión borrada no cuentan. Sí cuentan una conexión legacy sin registro
     (para el cliente de migración) y un alta de Meta en curso (`onboarding`/`provisioning`) de otro cliente que ya
     declaró esa WABA.
