@@ -25,8 +25,10 @@ from app.services.audit import audit_event
 from app.services.credential_manager import get_credential_manager
 from app.services.event_pipeline import process_incoming_webhook
 from app.services.connections import get_connection_service
+from app.services.connection_registry import get_connection_registry
 from app.services.instagram_webhook import InstagramWebhookError, process_instagram_webhook
 from app.services.normalization import save_event, save_pipeline_event
+from app.services.whatsapp_template_events import TEMPLATE_WEBHOOK_FIELDS, template_events_for_instances
 
 router = APIRouter(prefix="/webhooks", tags=["meta-webhook"])
 logger = get_logger(__name__)
@@ -203,6 +205,11 @@ def _message_data(message: dict[str, Any], contacts: list[dict[str, Any]]) -> di
     if message_type == "text":
         message_object: dict[str, Any] = {"conversation": str(content.get("body") or "")}
         normalized_type = "conversation"
+    elif message_type == "button":
+        # A template quick-reply tap: {"button": {"payload", "text"}}; the payload is what Core sent.
+        reply = {"id": str(content.get("payload") or ""), "title": str(content.get("text") or "")}
+        message_object = {"interactiveResponseMessage": {"body": {"text": reply["title"] or reply["id"]}, "nativeFlowResponseMessage": {"paramsJson": json.dumps(reply)}}}
+        normalized_type = "interactiveResponseMessage"
     elif message_type == "interactive":
         reply = content.get("button_reply") or content.get("list_reply") or {}
         message_object = {"interactiveResponseMessage": {"body": {"text": str(reply.get("title") or reply.get("id") or "")}, "nativeFlowResponseMessage": {"paramsJson": json.dumps(reply)}}}
@@ -406,6 +413,52 @@ async def _process_cloud_event(
     return "queued"
 
 
+def _template_instances(waba_id: str, *, request_id: str) -> list[str]:
+    """Registered Gateway connections on the WABA; stale credentials of removed connections are skipped."""
+    registry = get_connection_registry()
+    instances: list[str] = []
+    clients: set[str] = set()
+    for name in get_credential_manager().find_instances_by_business_account_id(waba_id):
+        record = registry.connection_record(name)
+        if not isinstance(record, dict) or (record.get("provider_id"), record.get("channel_id")) != ("meta", "whatsapp"):
+            continue
+        instances.append(name)
+        clients.add(str(record.get("client_id") or ""))
+    if len(clients) > 1:
+        logger.warning("meta_template_waba_shared_by_clients", request_id=request_id, waba_id=waba_id, clients=len(clients))
+        audit_event("meta_template_waba_shared_by_clients", wabaId=waba_id, clients=len(clients))
+    return instances
+
+
+def _forward_template_change(*, field: str, value: dict[str, Any], waba_id: str, entry_time: Any, request_id: str) -> int | None:
+    """Queue one template event per channel on the WABA; the number queued, or None if no channel has it."""
+    instances = _template_instances(waba_id, request_id=request_id)
+    if not instances:
+        logger.warning("meta_template_webhook_unmapped", request_id=request_id, waba_id=waba_id or None, field=field)
+        audit_event("meta_webhook_template_unmapped", wabaId=waba_id or None, field=field)
+        return None
+    events = template_events_for_instances(field=field, value=value, waba_id=waba_id, entry_time=entry_time, instances=instances)
+    if not events:
+        logger.warning("meta_template_webhook_invalid", request_id=request_id, waba_id=waba_id, field=field)
+        return 0
+    queued = 0
+    for event in events:
+        if len(_forward_tasks) >= get_settings().bot_webhook_max_queue:
+            logger.error("meta_template_webhook_queue_full", request_id=request_id, instance=event["instance"], event_id=event["id"])
+            continue
+        queued += 1
+        _track_background_task(
+            asyncio.create_task(_forward_to_instance_webhooks(event, request_id)),
+            request_id=request_id,
+            instance=event["instance"],
+            message_id=None,
+            conversation_id=None,
+        )
+        logger.info("meta_template_webhook_queued", request_id=request_id, instance=event["instance"], event_id=event["id"],
+                    subtype=event["subtype"], template_id=event["template"]["id"])
+    return queued
+
+
 @router.post("/meta", status_code=status.HTTP_200_OK, include_in_schema=False)
 async def receive_meta_webhook(request: Request) -> dict[str, Any]:
     """Accept Meta-signed WhatsApp messages, status changes and errors."""
@@ -566,7 +619,7 @@ async def receive_meta_webhook(request: Request) -> dict[str, Any]:
         # This is intentionally opt-in because it can contain customer content.
         logger.info("[META_TRACE][RAW_PAYLOAD]", request_id=request_id, payload=payload)
 
-    received = {"messages": 0, "statuses": 0, "changes": 0, "errors": 0, "unmapped": 0, "echoes": 0, "history": 0}
+    received = {"messages": 0, "statuses": 0, "changes": 0, "errors": 0, "unmapped": 0, "echoes": 0, "history": 0, "templates": 0}
     for entry in payload.get("entry") or []:
         if not isinstance(entry, dict):
             continue
@@ -576,6 +629,15 @@ async def receive_meta_webhook(request: Request) -> dict[str, Any]:
                 continue
             received["changes"] += 1
             value = change.get("value") if isinstance(change.get("value"), dict) else {}
+            if change.get("field") in TEMPLATE_WEBHOOK_FIELDS:
+                queued = _forward_template_change(
+                    field=str(change.get("field")), value=value, waba_id=waba_id, entry_time=entry.get("time"), request_id=request_id,
+                )
+                if queued is None:
+                    received["unmapped"] += 1
+                else:
+                    received["templates"] += queued
+                continue
             phone_id = _phone_number_id(value)
             _trace(
                 "change_parsed",

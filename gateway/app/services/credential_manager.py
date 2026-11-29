@@ -438,6 +438,17 @@ class CredentialManager:
                 return str(instance_name)
         return None
 
+    def find_instances_by_business_account_id(self, business_account_id: str) -> list[str]:
+        """Every Gateway instance on a WABA: templates and their webhooks belong to the WABA."""
+        target = str(business_account_id or "").strip()
+        if not target:
+            return []
+        return sorted(
+            str(instance_name)
+            for instance_name, record in self._load()["official"].items()
+            if isinstance(record, dict) and str(record.get("businessAccountId") or "").strip() == target
+        )
+
     def delete_official_credentials(self, instance_name: str) -> None:
         payload = self._load()
         official = payload["official"]

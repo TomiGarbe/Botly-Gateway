@@ -151,6 +151,30 @@ class OfficialWhatsAppProvider:
             raise MetaPlatformError("Meta aceptó el archivo pero no devolvió el id del mensaje.", status_code=502)
         return {"ok": True, "provider": "meta_whatsapp", "messageId": message_id, "status": "accepted", "meta": response}
 
+    async def send_template(self, *, instance_name: str, number: str, template: dict[str, Any]) -> dict[str, Any]:
+        """An approved template: valid outside the 24 h window. Parameters are never logged."""
+        credential_info, access_token = _credentials_or_error(self._credentials, instance_name)
+        logger.info(
+            "meta_whatsapp_send_template",
+            instance=instance_name,
+            phone_number_id=credential_info.phone_number_id,
+            template_name=template.get("name"),
+            components=len(template.get("components") or []),
+        )
+        response = await self._platform.request(
+            "POST",
+            f"/{credential_info.phone_number_id}/messages",
+            headers={"Authorization": f"Bearer {access_token}"},
+            json={"messaging_product": "whatsapp", "to": number, "type": "template", "template": template},
+            log_response=True,
+        )
+        messages = response.get("messages") if isinstance(response, dict) else None
+        first = messages[0] if isinstance(messages, list) and messages and isinstance(messages[0], dict) else {}
+        message_id = str(first.get("id") or "").strip()
+        if not message_id:
+            raise MetaPlatformError("Meta aceptó la plantilla pero no devolvió el id del mensaje.", status_code=502)
+        return {"ok": True, "provider": "meta_whatsapp", "messageId": message_id, "status": "accepted", "meta": response}
+
     _STRUCTURED_TYPES = frozenset({"reaction", "location", "contacts"})
 
     async def send_structured(

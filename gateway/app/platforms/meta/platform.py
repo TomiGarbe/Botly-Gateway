@@ -386,6 +386,8 @@ class MetaPlatform:
                 "message": str(error.get("message") or ""),
                 "type": error.get("type"),
                 "code": error.get("code"),
+                "error_subcode": error.get("error_subcode"),
+                "error_user_msg": str(error.get("error_user_msg") or "")[:500] or None,
                 "fbtrace_id": error.get("fbtrace_id"),
             }
         return {"message": response.text[:300] or f"HTTP {response.status_code}"}
