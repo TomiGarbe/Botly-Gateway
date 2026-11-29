@@ -46,3 +46,11 @@ def test_a_cloud_reply_quotes_the_message_like_evolution() -> None:
 def test_a_message_without_context_quotes_nothing() -> None:
     data = _message_data({"from": "5493510000000", "id": "wamid.x", "type": "text", "text": {"body": "Hola"}}, [])
     assert "contextInfo" not in data
+
+
+def test_an_evolution_error_status_is_a_failure() -> None:
+    event = normalization.normalize_webhook({
+        "event": "messages.update", "instance": "runtime-evo",
+        "data": {"key": {"id": "3EB0X", "remoteJid": "5493510000000@s.whatsapp.net", "fromMe": True}, "status": "ERROR"},
+    })
+    assert event["status"] == "failed"

@@ -136,6 +136,8 @@ STATUS_ALIASES = {
     "played": "played",
     "playedback": "played",
     "failed": "failed",
+    # Evolution reports a message it could not deliver as ERROR.
+    "error": "failed",
 }
 
 
