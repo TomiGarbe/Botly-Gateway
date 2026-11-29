@@ -374,6 +374,8 @@ def _normalize_message_update(payload: dict[str, Any], base: dict[str, Any]) -> 
     message_id = str(key.get("id") or _first(chosen, ("message", "key", "id")) or "")
     remote_jid = str(key.get("remoteJid") or _first(chosen, ("message", "key", "remoteJid")) or "")
     from_me = bool(key.get("fromMe"))
+    # Meta explains a failed delivery (24 h window, blocked number…); Core shows it to the advisor.
+    errors = [item for item in (chosen.get("errors") or []) if isinstance(item, dict)][:3]
 
     return {
         **base,
@@ -393,6 +395,7 @@ def _normalize_message_update(payload: dict[str, Any], base: dict[str, Any]) -> 
             or _first(chosen, ("message", "status"))
             or _first(chosen, ("update", "status"))
             or _first(chosen, ("messageUpdate", "status")),
+            **({"errors": errors} if errors else {}),
         },
         "context": {
             "instance": payload.get("instance"),

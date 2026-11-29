@@ -221,7 +221,30 @@ def _message_data(message: dict[str, Any], contacts: list[dict[str, Any]]) -> di
         key_name = {"image": "imageMessage", "audio": "audioMessage", "video": "videoMessage", "document": "documentMessage", "sticker": "stickerMessage", "location": "locationMessage", "contacts": "contactsArrayMessage", "reaction": "reactionMessage"}.get(message_type, message_type)
         message_object = {key_name: content}
         normalized_type = key_name
-    return {"key": key, "pushName": push_name or None, "messageTimestamp": message.get("timestamp"), "messageType": normalized_type, "message": message_object}
+    data = {"key": key, "pushName": push_name or None, "messageTimestamp": message.get("timestamp"), "messageType": normalized_type, "message": message_object}
+    # A reply carries {"context": {"id", "from"}}; Evolution's contextInfo is what the normalizer reads.
+    context = message.get("context") if isinstance(message.get("context"), dict) else {}
+    quoted_id = str(context.get("id") or "").strip()
+    if quoted_id and message_type != "reaction":
+        quoted_from = "".join(ch for ch in str(context.get("from") or "") if ch.isdigit())
+        data["contextInfo"] = {"stanzaId": quoted_id, **({"participant": f"{quoted_from}@s.whatsapp.net"} if quoted_from else {})}
+    return data
+
+
+def _status_errors(item: dict[str, Any]) -> list[dict[str, Any]]:
+    """Meta's reason for a failed delivery (code and title only: no message content)."""
+    errors = []
+    for error in item.get("errors") or []:
+        if not isinstance(error, dict):
+            continue
+        code = error.get("code")
+        details = (error.get("error_data") or {}).get("details") if isinstance(error.get("error_data"), dict) else None
+        errors.append({
+            "code": int(code) if isinstance(code, int) or str(code or "").isdigit() else None,
+            "title": str(error.get("title") or error.get("message") or "")[:200] or None,
+            "details": str(details)[:300] if details else None,
+        })
+    return errors[:3]
 
 
 async def _process_cloud_event(
@@ -703,7 +726,7 @@ async def receive_meta_webhook(request: Request) -> dict[str, Any]:
                 received["statuses"] += 1
                 await _process_cloud_event(
                     instance=instance,
-                    event={"event": "MESSAGES_UPDATE", "instance": instance, "provider": "meta", "data": {"key": {"id": str(item.get("id") or ""), "remoteJid": str(item.get("recipient_id") or ""), "fromMe": True}, "status": item.get("status"), "timestamp": item.get("timestamp")}, "metaCloud": payload},
+                    event={"event": "MESSAGES_UPDATE", "instance": instance, "provider": "meta", "data": {"key": {"id": str(item.get("id") or ""), "remoteJid": str(item.get("recipient_id") or ""), "fromMe": True}, "status": item.get("status"), "timestamp": item.get("timestamp"), "errors": _status_errors(item)}, "metaCloud": payload},
                     trace_started_at=started_at,
                     trace_request_id=request_id,
                     trace_phone_number_id=phone_id,
