@@ -40,17 +40,18 @@ def parse_trusted_proxies(value: str) -> tuple[_Network, ...]:
 
 def _ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     try:
-        return ipaddress.ip_address(value.strip())
+        address = ipaddress.ip_address(value.strip())
     except ValueError:
         return None
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        return address.ipv4_mapped
+    return address
 
 
 def _is_trusted(host: str, trusted: Iterable[_Network]) -> bool:
     address = _ip(host)
     if address is None:
         return False
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
-        address = address.ipv4_mapped
     return any(address in network for network in trusted)
 
 
@@ -73,7 +74,7 @@ class TrustedProxyMiddleware:
                 cf_ip = _ip(_header(scope, CF_CONNECTING_IP_HEADER) or "")
                 if cf_ip is not None:
                     scope["client"] = (str(cf_ip), 0)
-                proto = (_header(scope, FORWARDED_PROTO_HEADER) or "").strip().lower()
+                proto = (_header(scope, FORWARDED_PROTO_HEADER) or "").split(",")[0].strip().lower()
                 if proto in ("http", "https"):
                     if scope["type"] == "websocket":
                         proto = "wss" if proto == "https" else "ws"

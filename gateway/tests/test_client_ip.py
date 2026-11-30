@@ -69,6 +69,10 @@ def test_normalizes_ipv6_and_ignores_unknown_proto() -> None:
     assert _resolve("127.0.0.1", {"CF-Connecting-IP": " 2001:DB8:0:0::1 ", "X-Forwarded-Proto": "javascript"}) == ("2001:db8::1", "http")
 
 
+def test_mapped_ipv4_and_proto_list() -> None:
+    assert _resolve("127.0.0.1", {"CF-Connecting-IP": "::ffff:203.0.113.7", "X-Forwarded-Proto": "https, http"}) == ("203.0.113.7", "https")
+
+
 def test_websocket_scheme() -> None:
     assert _resolve("127.0.0.1", {"X-Forwarded-Proto": "https"}, kind="websocket")[1] == "wss"
 
