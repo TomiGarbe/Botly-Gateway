@@ -85,6 +85,12 @@ def is_restricted_webhook(url: str) -> bool:
     return bool(host) and host in DEV_WEBHOOK_HOSTS | _csv("restricted_webhook_hosts")
 
 
+def own_hooks(hooks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The connection's own webhooks. The extra one to the DEV host is never managed, counted or used by
+    anything of production: not by the panel, not by groups."""
+    return [hook for hook in hooks if not is_restricted_webhook(str(hook.get("url") or ""))]
+
+
 def _without_raw_batches(value: Any) -> Any:
     # "metaCloud" is the whole provider POST: it can carry other people's messages.
     if isinstance(value, dict):

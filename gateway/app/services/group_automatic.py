@@ -11,7 +11,7 @@ from app.adapters.evolution import get_evolution_adapter
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.models.canonical_v2 import AutomaticRegistration, GroupPolicy, valid_group_id
-from app.services.restricted_instances import is_restricted_webhook
+from app.services.restricted_instances import own_hooks
 from app.services.connection_registry import get_connection_registry
 from app.services.core_channel_credentials import get_core_channel_credential_store
 from app.services.instance_webhooks import build_auth_headers, list_instance_webhooks
@@ -128,9 +128,7 @@ async def automatic_binding(body, request, *, registry=None, adapter=None, clien
         raise HTTPException(409, "Automatic group transport is unavailable")
     # The caller cannot redirect a Core credential: use only the webhook already
     # configured for this exact account and require the known Core path.
-    hooks = [h for h in list_instance_webhooks(runtime, reveal_secrets=True) if h.get("enabled")]
-    if any(is_restricted_webhook(str(h.get("url") or "")) for h in hooks):
-        raise HTTPException(409, "Groups are unavailable while a DEV webhook is enabled")
+    hooks = own_hooks([h for h in list_instance_webhooks(runtime, reveal_secrets=True) if h.get("enabled")])
     if len(hooks) != 1:
         raise HTTPException(409, "Core webhook must be uniquely configured")
     hook = hooks[0]
@@ -179,7 +177,7 @@ async def automatic_binding(body, request, *, registry=None, adapter=None, clien
             current = registry.connection_record_by_id(connection)
             if not current or current.get("legacy_name") != runtime or current.get("client_id") != record["client_id"]:
                 raise ValueError("connection_changed")
-            current_hooks = [h for h in list_instance_webhooks(runtime, reveal_secrets=True) if h.get("enabled")]
+            current_hooks = own_hooks([h for h in list_instance_webhooks(runtime, reveal_secrets=True) if h.get("enabled")])
             if len(current_hooks) != 1 or current_hooks[0].get("url") != hook["url"] or build_auth_headers(current_hooks[0]) != headers:
                 raise ValueError("webhook_changed")
             store = credentials or get_core_channel_credential_store()

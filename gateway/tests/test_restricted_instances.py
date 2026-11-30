@@ -198,11 +198,28 @@ def test_without_any_setting_the_dev_host_receives_nothing(settings):
 
 
 def test_the_dev_webhook_is_never_the_one_production_manages():
-    from app.services.connection_operations import _own_hooks
+    from app.services.restricted_instances import own_hooks as _own_hooks
 
     dev = {"id": "d", "url": "https://dev.botly.com.ar/api/v1/webhook/inbound"}
     prod = {"id": "p", "url": "http://botly-api:8000/api/v1/webhook/inbound"}
     assert _own_hooks([dev, prod]) == [prod]
+
+
+def test_account_groups_of_production_ignore_the_dev_webhook(monkeypatch):
+    import app.services.group_transport as group_transport
+    import app.services.instance_webhooks as instance_webhooks
+    from app.models.canonical_v2 import GroupPolicy
+
+    prod = {"id": "p", "enabled": True, "url": "http://botly-api:8000/api/v1/webhook/inbound"}
+    dev = {"id": "d", "enabled": True, "url": "https://dev.botly.com.ar/api/v1/webhook/inbound"}
+    monkeypatch.setattr(instance_webhooks, "list_instance_webhooks", lambda *a, **k: [dev, prod])
+    parsed = SimpleNamespace(enabled=True, admission="account", excludedGroups=[], authorizedGroups=[],
+                             connectionRef="c1", coreChannelId="core")
+    monkeypatch.setattr(GroupPolicy, "model_validate", classmethod(lambda cls, value: parsed))
+    monkeypatch.setattr(group_transport, "get_settings", lambda: SimpleNamespace(enable_group_messages=True))
+    record = {"id": "c1", "legacy_name": "evolution_instance",
+              "core_channel": {"channelId": "core", "inboundUrl": prod["url"], "groupTransport": {}}}
+    assert group_transport.require_policy(record) is parsed
 
 
 # --- startup ---------------------------------------------------------------------------------------

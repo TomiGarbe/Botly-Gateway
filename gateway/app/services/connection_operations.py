@@ -23,14 +23,9 @@ from app.services.instance_webhooks import (
 )
 from app.services.normalization import list_events, save_business_event, save_pipeline_event
 from app.services.outbound_provider_attempts import execute_outbound_attempt, get_outbound_provider_attempt_store
-from app.services.restricted_instances import is_restricted_webhook
+from app.services.restricted_instances import own_hooks
 from app.services.webhook_delivery import dispatch_webhook_with_retry
 from app.services.evolution_webhook import ensure_evolution_webhook
-
-
-def _own_hooks(hooks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The connection's own webhooks: the extra one to the DEV host is never the one managed or tested here."""
-    return [hook for hook in hooks if not is_restricted_webhook(str(hook.get("url") or ""))]
 
 
 class ConnectionOperationUnavailableError(ValueError):
@@ -123,7 +118,7 @@ class ConnectionOperationsService:
 
     def webhook(self, connection_id: str) -> dict[str, Any]:
         runtime_name = self._runtime_name(connection_id)
-        hooks = _own_hooks(list_instance_webhooks(runtime_name, reveal_secrets=False))
+        hooks = own_hooks(list_instance_webhooks(runtime_name, reveal_secrets=False))
         return self._webhook_payload(hooks[0] if hooks else None)
 
     def webhook_deliveries(self, connection_id: str, *, limit: int = 50) -> dict[str, Any]:
@@ -161,7 +156,7 @@ class ConnectionOperationsService:
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError("Webhook URL must be a valid HTTP(S) URL")
 
-        hooks = _own_hooks(list_instance_webhooks(runtime_name, reveal_secrets=False))
+        hooks = own_hooks(list_instance_webhooks(runtime_name, reveal_secrets=False))
         if hooks:
             current = hooks[0]
             next_auth_type = auth_type or str(current.get("authType") or "NONE")
@@ -220,7 +215,7 @@ class ConnectionOperationsService:
 
     async def _test_webhook(self, connection_id: str) -> dict[str, Any]:
         runtime_name = self._runtime_name(connection_id)
-        hooks = _own_hooks(list_instance_webhooks(runtime_name, reveal_secrets=True))
+        hooks = own_hooks(list_instance_webhooks(runtime_name, reveal_secrets=True))
         if not hooks:
             raise ConnectionOperationUnavailableError("Webhook is not configured")
         item = hooks[0]
