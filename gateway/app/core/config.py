@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     )
     cors_allow_origin_regex: str = r"https?://(localhost|127\.0\.0\.1)(:\d+)?"
     cors_debug: bool = False
+    # Proxies de los que se acepta CF-Connecting-IP y X-Forwarded-Proto (IPs o CIDR).
+    forwarded_allow_ips: str = "127.0.0.1,::1"
     feature_provider_evolution: bool = False
     feature_provider_baileys: bool = False
     feature_whatsapp_web: bool = False
