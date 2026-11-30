@@ -1,7 +1,9 @@
-"""The DEV exception: a restricted instance only sends plain text to its allowed numbers."""
+"""The DEV exception: a second limited key and a filtered webhook, with production untouched."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -11,35 +13,69 @@ from starlette.responses import Response
 
 import app.middleware.auth as auth_middleware
 import app.services.restricted_instances as restricted
+import app.services.webhook_delivery as webhook_delivery
 from app.middleware.auth import AuthMiddleware
 from app.models.canonical_outbound import CanonicalOutboundMessage
+from app.routers.meta_webhook import _message_data
+from app.routers.webhooks import _to_bot_payload
 from app.services.canonical_outbound import CanonicalOutboundError, CanonicalOutboundService
+from app.services.event_pipeline import process_incoming_webhook
 
-ALLOWED = "5491100000000"
+ALLOWED = "5493516509296"
+OTHER = "5491199999999"
+DEV_KEY = "dev-key"
 
 
 @pytest.fixture(autouse=True)
 def settings(monkeypatch):
-    values = SimpleNamespace(restricted_instances="evolution_instance", restricted_instance_recipients=ALLOWED,
-                             gateway_api_key="global-token")
+    values = SimpleNamespace(
+        restricted_key_sha256=hashlib.sha256(DEV_KEY.encode()).hexdigest(),
+        restricted_key_instance="evolution_instance", restricted_recipients=ALLOWED,
+        restricted_webhook_hosts="dev.botly.com.ar", gateway_api_key="global-token")
     monkeypatch.setattr(restricted, "get_settings", lambda: values)
     monkeypatch.setattr(auth_middleware, "get_settings", lambda: values)
+    monkeypatch.setattr(auth_middleware, "authenticate_instance_token",
+                        lambda token: {"instance": "evolution_instance"} if token == "prod-key" else None)
     return values
 
 
-def _message(channel_id: str, *, recipient: str = ALLOWED, **payload) -> CanonicalOutboundMessage:
-    return CanonicalOutboundMessage.model_validate({
-        "channel": {"id": channel_id, "type": "whatsapp", "provider": "evolution"},
-        "recipient": {"externalId": recipient},
-        "message": {"kind": "text", "content": "hola", "attachments": [], **payload},
-        "idempotencyKey": "core:test:restricted",
-    })
+# --- the DEV key -----------------------------------------------------------------------------------
 
+def _call(token: str, path: str, method: str = "POST"):
+    request = Request({"type": "http", "method": method, "path": path, "query_string": b"",
+                       "headers": [(b"authorization", f"Bearer {token}".encode())]})
+    response = asyncio.run(AuthMiddleware(app=lambda *_: None).dispatch(
+        request, lambda _request: Response(status_code=204)))
+    return response.status_code, request
+
+
+def test_the_dev_key_only_reaches_the_canonical_send():
+    status, request = _call(DEV_KEY, "/v1/outbound/messages")
+    assert status == 204 and request.state.auth_instance == "evolution_instance" and request.state.restricted
+    for path, method in [("/v1/outbound/messages", "GET"), ("/messages/evolution_instance", "POST"),
+                         ("/messages/evolution_instance/timeline", "GET"), ("/v2/outbound/messages", "POST"),
+                         ("/v2/history/messages", "POST"), ("/v2/group-transport/automatic", "POST"),
+                         ("/instances/evolution_instance/media/x", "GET"), ("/instances", "GET")]:
+        assert _call(DEV_KEY, path, method)[0] == 403, path
+
+
+def test_the_production_key_keeps_working_as_before():
+    for path in ("/messages/evolution_instance", "/v1/outbound/messages", "/v2/outbound/messages"):
+        status, request = _call("prod-key", path)
+        assert status == 204 and not getattr(request.state, "restricted", False)
+
+
+@pytest.mark.parametrize("name", ["restricted_key_sha256", "restricted_key_instance"])
+def test_without_a_full_configuration_there_is_no_dev_key(settings, name):
+    setattr(settings, name, "")
+    assert restricted.instance_for_key(DEV_KEY) is None
+
+
+# --- what it sends ---------------------------------------------------------------------------------
 
 class _Registry:
-    def __init__(self, channel_id: str) -> None:
-        self.record = {"id": "c1", "legacy_name": "evolution_instance", "provider_id": "evolution",
-                       "channel_id": "whatsapp", "core_channel": {"channelId": channel_id}}
+    record = {"id": "c1", "legacy_name": "evolution_instance", "provider_id": "evolution",
+              "channel_id": "whatsapp"}
 
     def connection_record(self, name: str):
         return self.record if name == "evolution_instance" else None
@@ -49,81 +85,120 @@ class _Registry:
 
 
 class _Reached(Exception):
-    pass
+    def __init__(self, claim):
+        self.claim = claim
 
 
 class _AttemptStore:
     def create_or_get_by_idempotency(self, **kwargs):
-        raise _Reached()  # everything before this allowed the send
+        raise _Reached(kwargs)  # everything before this allowed the send
 
 
-def _deliver(authenticated: str | None = "evolution_instance", **kwargs):
-    channel = str(uuid4())
-    service = CanonicalOutboundService(registry=_Registry(channel), connection_manager=SimpleNamespace(),
+def _deliver(*, dev: bool = True, recipient: str = ALLOWED, key: str = "core:1", **payload):
+    message = CanonicalOutboundMessage.model_validate({
+        "channel": {"id": str(uuid4()), "type": "whatsapp", "provider": "evolution"},
+        "recipient": {"externalId": recipient},
+        "message": {"kind": "text", "content": "hola", "attachments": [], **payload},
+        "idempotencyKey": key,
+    })
+    service = CanonicalOutboundService(registry=_Registry(), connection_manager=SimpleNamespace(),
                                        attempt_store=_AttemptStore())
-    return asyncio.run(service.deliver(message=_message(channel, **kwargs), authenticated_instance=authenticated))
+    return asyncio.run(service.deliver(message=message, authenticated_instance="evolution_instance",
+                                       restricted=dev))
 
 
-@pytest.mark.parametrize("authenticated", ["evolution_instance", None])
 @pytest.mark.parametrize("recipient", [ALLOWED, ALLOWED + "@s.whatsapp.net"])
-def test_text_to_an_allowed_number_goes_on(authenticated, recipient):
-    with pytest.raises(_Reached):
-        _deliver(authenticated, recipient=recipient)
+def test_the_dev_key_sends_text_to_an_allowed_number_apart_from_production(recipient):
+    with pytest.raises(_Reached) as dev:
+        _deliver(recipient=recipient)
+    with pytest.raises(_Reached) as prod:
+        _deliver(dev=False, recipient=recipient)
+    assert prod.value.claim["idempotency_key"] == "core:1"
+    assert dev.value.claim["idempotency_key"] == restricted.idempotency_scope("core:1") != "core:1"
 
 
-@pytest.mark.parametrize("authenticated", ["evolution_instance", None])
 @pytest.mark.parametrize("kwargs", [
-    {"recipient": "5491199999999"},
+    {"recipient": OTHER},
     {"kind": "image", "attachments": [{"kind": "image", "url": "http://127.0.0.1:8000/x"}]},
     {"attachments": [{"kind": "image", "url": "http://127.0.0.1:8000/x"}]},
-    {"replyTo": {"providerMessageId": "m1", "chatExternalId": "5491199999999@s.whatsapp.net"}},
+    {"replyTo": {"providerMessageId": "m1", "chatExternalId": OTHER + "@s.whatsapp.net"}},
     {"kind": "location", "location": {"latitude": 0, "longitude": 0}},
 ])
-def test_anything_else_is_refused_before_it_is_stored_or_sent(authenticated, kwargs):
+def test_the_dev_key_cannot_send_anything_else_but_production_can(kwargs):
     with pytest.raises(CanonicalOutboundError) as error:
-        _deliver(authenticated, **kwargs)
+        _deliver(**kwargs)
     assert error.value.status_code == 403 and error.value.code.startswith("restricted_")
+    if "recipient" in kwargs:
+        with pytest.raises(_Reached):
+            _deliver(dev=False, **kwargs)
 
 
 def test_an_empty_recipient_list_allows_nobody(settings):
-    settings.restricted_instance_recipients = ""
-    with pytest.raises(CanonicalOutboundError) as error:
+    settings.restricted_recipients = ""
+    with pytest.raises(CanonicalOutboundError):
         _deliver()
-    assert error.value.code == "restricted_recipient"
 
 
-def test_other_instances_are_not_affected(settings):
-    settings.restricted_instances = "another_instance"
-    with pytest.raises(_Reached):
-        _deliver(recipient="5491199999999")
+# --- what the DEV webhook receives -----------------------------------------------------------------
+
+def _inbound(sender: str, instance: str = "evolution_instance") -> dict:
+    data = _message_data({"from": sender, "id": "wamid.1", "type": "text", "text": {"body": "hola"},
+                          "timestamp": "1700000000"}, [])
+    event = {"event": "MESSAGES_UPSERT", "instance": instance, "data": data,
+             "metaCloud": {"entry": [{"changes": [{"value": {"messages": [{"from": OTHER, "text": "secreto"}]}}]}]}}
+    return _to_bot_payload(process_incoming_webhook(event, "r1")["normalized"])
 
 
-def test_startup_says_when_a_name_restricts_nothing(monkeypatch, settings):
+def _status(recipient: str) -> dict:
+    event = {"event": "MESSAGES_UPDATE", "instance": "evolution_instance", "provider": "meta",
+             "data": {"key": {"id": "wamid.3", "remoteJid": recipient, "fromMe": True}, "status": "delivered"},
+             "metaCloud": {"entry": [OTHER]}}
+    return _to_bot_payload(process_incoming_webhook(event, "r2")["normalized"])
+
+
+def test_only_the_test_number_reaches_dev_and_without_the_providers_batch():
+    for payload in (_inbound(ALLOWED), _status(ALLOWED)):
+        forwarded = restricted.payload_for_restricted_webhook(payload)
+        assert forwarded is not None
+        text = json.dumps(forwarded, default=str)
+        assert OTHER not in text and "secreto" not in text and "metaCloud" not in text
+    assert restricted.payload_for_restricted_webhook(_inbound(ALLOWED))["text"] == "hola"
+    assert restricted.payload_for_restricted_webhook(_inbound(OTHER)) is None
+    assert restricted.payload_for_restricted_webhook(_status(OTHER)) is None
+    assert restricted.payload_for_restricted_webhook(_inbound(ALLOWED, instance="another")) is None
+    group = _inbound(ALLOWED)
+    group["context"]["chat"]["isGroup"] = True
+    assert restricted.payload_for_restricted_webhook(group) is None
+    assert restricted.payload_for_restricted_webhook({"instance": "evolution_instance", "event": "other"}) is None
+
+
+@pytest.mark.parametrize("url", ["https://dev.botly.com.ar/api/v1/webhook/inbound",
+                                 "https://DEV.botly.com.ar./x?y=1", "http://dev.botly.com.ar:8443/x"])
+def test_every_url_on_the_dev_host_is_filtered_before_anything_is_stored(monkeypatch, url):
+    assert restricted.is_restricted_webhook(url)
+    for name in ("append_dispatch_history",):
+        monkeypatch.setattr(webhook_delivery, name, lambda *a, **k: pytest.fail("stored"))
+    monkeypatch.setattr(webhook_delivery.httpx, "AsyncClient", lambda *a, **k: pytest.fail("sent"))
+    result = asyncio.run(webhook_delivery.dispatch_webhook_with_retry(
+        payload=_inbound(OTHER), request_id="r", item={"id": "w", "url": url}))
+    assert result["ok"] and result["status"] == "filtered"
+
+
+def test_the_production_webhook_is_not_filtered():
+    assert not restricted.is_restricted_webhook("http://botly-api:8000/api/v1/webhook/inbound")
+    assert not restricted.is_restricted_webhook("https://api.botly.com.ar/api/v1/webhook/inbound")
+
+
+# --- startup ---------------------------------------------------------------------------------------
+
+def test_startup_says_what_is_open_or_half_configured(monkeypatch, settings):
     seen = []
     monkeypatch.setattr(restricted, "logger", SimpleNamespace(
-        warning=lambda event, **kw: seen.append((event, kw["instance"])),
-        error=lambda event, **kw: seen.append((event, kw["instance"]))))
-    monkeypatch.setattr(restricted, "get_instance_key_info",
-                        lambda name: {"hasApiKey": name == "evolution_instance"})
-    settings.restricted_instances = "evolution_instance,typo"
+        warning=lambda event, **kw: seen.append(event), error=lambda event, **kw: seen.append(event)))
     restricted.report()
-    assert seen == [("restricted_instance_active", "evolution_instance"),
-                    ("restricted_instance_unknown_name", "typo")]
-
-
-def _call(path: str, method: str = "POST") -> int:
-    request = Request({"type": "http", "method": method, "path": path,
-                       "headers": [(b"authorization", b"Bearer instance-token")]})
-    return asyncio.run(AuthMiddleware(app=lambda *_: None).dispatch(
-        request, lambda _request: Response(status_code=204))).status_code
-
-
-def test_the_instance_key_only_reaches_the_canonical_send(monkeypatch):
-    monkeypatch.setattr(auth_middleware, "authenticate_instance_token",
-                        lambda token: {"instance": "evolution_instance"} if token == "instance-token" else None)
-    assert _call("/v1/outbound/messages") == 204
-    for path, method in [("/v1/outbound/messages", "GET"), ("/messages/evolution_instance", "POST"),
-                         ("/messages/evolution_instance/timeline", "GET"), ("/v2/outbound/messages", "POST"),
-                         ("/v2/history/messages", "POST"), ("/v2/group-transport/automatic", "POST"),
-                         ("/instances/evolution_instance/media/x", "GET")]:
-        assert _call(path, method) == 403, path
+    settings.restricted_webhook_hosts = ""
+    restricted.report()
+    for name in ("restricted_key_sha256", "restricted_key_instance", "restricted_recipients"):
+        setattr(settings, name, "")
+    restricted.report()
+    assert seen == ["restricted_access_active", "restricted_access_incomplete"]

@@ -16,7 +16,7 @@ from app.platforms.meta import MetaPlatformError
 from app.providers.defaults import get_default_provider_registry
 from app.providers.instagram import MetaInstagramProvider
 from app.providers.registry import ProviderRegistry
-from app.services.restricted_instances import is_restricted, refusal
+from app.services.restricted_instances import idempotency_scope as restricted_scope, refusal
 from app.services.connection_registry import ConnectionRegistry, get_connection_registry
 from app.services.connections import (
     ConnectionNotFoundError,
@@ -114,7 +114,8 @@ class CanonicalOutboundService:
             channel_type=channel_type,
         )
 
-    async def deliver(self, *, message: CanonicalOutboundMessage, authenticated_instance: str | None) -> dict[str, Any]:
+    async def deliver(self, *, message: CanonicalOutboundMessage, authenticated_instance: str | None,
+                      restricted: bool = False) -> dict[str, Any]:
         logger.info(
             "canonical_outbound_received",
             channel_id=str(message.channel.id),
@@ -152,11 +153,11 @@ class CanonicalOutboundService:
         transport = (connection.provider, connection.channel_type)
         sender = self._sender_for(transport=transport, connection=connection, message=message)
         recipient = message.recipient.external_id if is_v2 else _recipient_for_transport(transport, message.recipient.external_id)
-        if is_restricted(connection.runtime_name):
+        if restricted:
             reason = refusal(message, recipient)
             if reason is not None:
                 logger.warning("canonical_outbound_restricted_refused", connection_id=connection.connection_id, reason=reason)
-                raise CanonicalOutboundError("This instance only sends text to its allowed numbers.", status_code=403, code=f"restricted_{reason}")
+                raise CanonicalOutboundError("This key only sends text to its allowed numbers.", status_code=403, code=f"restricted_{reason}")
         attachment = _validate_message_for_transport(transport, message)
         correlation_id = message.trace.correlation_id or message.trace.request_id
         logger.info(
@@ -183,6 +184,8 @@ class CanonicalOutboundService:
             idempotency_scope = "v2:" + hashlib.sha256(json.dumps(
                 [connection.connection_id, message.bindingId, message.recipient.type, message.idempotency_key],
                 separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
+        if restricted:
+            idempotency_scope = restricted_scope(message.idempotency_key)
         attempt, created = attempt_store.create_or_get_by_idempotency(
             instance=connection.runtime_name,
             provider=connection.provider,

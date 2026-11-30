@@ -10,7 +10,7 @@ from app.core.config import get_settings
 from app.services.google_auth import get_auth_service
 from app.services.instance_auth import authenticate_instance_token
 from app.services.authorization import reviewer_endpoint_allowed
-from app.services.restricted_instances import ALLOWED_INSTANCE_KEY_PATH, is_restricted
+from app.services.restricted_instances import ALLOWED_KEY_PATH, instance_for_key
 
 
 _PUBLIC_PATHS = {"/health", "/webhooks/evolution", "/webhooks/meta", "/auth/config", "/auth/google", "/auth/login", "/connections/meta/instagram/callback"}
@@ -52,11 +52,16 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # channel.  They intentionally have a narrower scope than the global
         # Gateway key: only the legacy unified endpoint and the versioned
         # canonical outbound endpoint accept them.
-        instance_auth = authenticate_instance_token(provided_key)
-        if instance_auth and is_restricted(instance_auth["instance"]):
+        restricted_instance = instance_for_key(provided_key)
+        if restricted_instance:
             # Only the canonical send, whose content and recipient are checked at delivery.
-            if request.method != "POST" or request.url.path != ALLOWED_INSTANCE_KEY_PATH:
-                return JSONResponse(status_code=403, content={"detail": "Esta instancia sólo puede enviar texto."})
+            if request.method != "POST" or request.url.path != ALLOWED_KEY_PATH:
+                return JSONResponse(status_code=403, content={"detail": "Esta clave sólo puede enviar texto."})
+            request.state.auth_method = "restricted_key"
+            request.state.auth_instance = restricted_instance
+            request.state.restricted = True
+            return await self._next(call_next, request)
+        instance_auth = authenticate_instance_token(provided_key)
         media = _OWN_MEDIA_PATH.match(request.url.path)
         if instance_auth and (
             request.url.path.startswith("/messages/")

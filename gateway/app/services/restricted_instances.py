@@ -1,46 +1,61 @@
-"""Instances another environment is allowed to send through (the DEV exception for Botly).
+"""A second, limited way into one instance for another environment (the DEV exception for Botly).
 
-``RESTRICTED_INSTANCES`` names Gateway instances whose key is held outside production. For them:
-the instance key only reaches ``POST /v1/outbound/messages``, and every canonical send, with any
-credential, is plain text to a number in ``RESTRICTED_INSTANCE_RECIPIENTS``. Nothing else leaves
-(no media URL the Gateway would download inside its own network, no quote, no group).
-An empty recipient list allows nobody. Delete this module and the two settings with the exception.
+Production keeps using the instance and its key unchanged. On top of that:
+
+* A DEV key, configured only as its SHA-256 (``RESTRICTED_KEY_SHA256``) and bound to
+  ``RESTRICTED_KEY_INSTANCE``, reaches only ``POST /v1/outbound/messages``, and only sends plain
+  text to a number in ``RESTRICTED_RECIPIENTS``. Nothing the Gateway would download, no quote,
+  no group.
+* A webhook whose host is in ``RESTRICTED_WEBHOOK_HOSTS`` only receives, from that instance, the
+  messages (and delivery statuses) of those numbers, without the provider's raw batch.
+
+Everything fails closed: without numbers nothing is sent or forwarded. Delete this module and the
+four settings with the exception.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
+from typing import Any
+from urllib.parse import urlsplit
+
 from app.core.config import get_settings
 from app.core.logging import get_logger
-from app.services.instance_auth import get_instance_key_info
 
 logger = get_logger(__name__)
 
-ALLOWED_INSTANCE_KEY_PATH = "/v1/outbound/messages"
+ALLOWED_KEY_PATH = "/v1/outbound/messages"
+_WHATSAPP_DOMAINS = {"", "s.whatsapp.net"}
 
 
-def _csv(value: object) -> frozenset[str]:
-    return frozenset(item.strip() for item in str(value or "").split(",") if item.strip())
+def _setting(name: str) -> str:
+    return str(getattr(get_settings(), name, "") or "").strip()
 
 
-def is_restricted(instance_name: str | None) -> bool:
-    return str(instance_name or "").strip() in _csv(getattr(get_settings(), "restricted_instances", ""))
-
-
-def report() -> None:
-    """Say at startup what is restricted: a wrong name restricts nothing, so it must be visible."""
-    for name in sorted(_csv(getattr(get_settings(), "restricted_instances", ""))):
-        if get_instance_key_info(name).get("hasApiKey"):
-            logger.warning("restricted_instance_active", instance=name, recipients=len(allowed_recipients()))
-        else:
-            logger.error("restricted_instance_unknown_name", instance=name,
-                         detail="No instance key with this name: nothing is restricted by it.")
+def _csv(name: str) -> frozenset[str]:
+    return frozenset(item.strip().lower() for item in _setting(name).split(",") if item.strip())
 
 
 def allowed_recipients() -> frozenset[str]:
-    return _csv(getattr(get_settings(), "restricted_instance_recipients", ""))
+    return _csv("restricted_recipients")
+
+
+def instance_for_key(provided_key: str) -> str | None:
+    """The instance a restricted key may send through, or None when it is not that key."""
+    expected, instance = _setting("restricted_key_sha256").lower(), _setting("restricted_key_instance")
+    if not expected or not instance or not provided_key:
+        return None
+    digest = hashlib.sha256(provided_key.encode("utf-8")).hexdigest()
+    return instance if hmac.compare_digest(digest.encode(), expected.encode("utf-8")) else None
+
+
+def _allowed_number(value: object) -> bool:
+    number, _, domain = str(value or "").partition("@")
+    return domain in _WHATSAPP_DOMAINS and number in allowed_recipients()
 
 
 def refusal(message: object, recipient: str) -> str | None:
-    """Why a send through a restricted instance is refused, or None. ``recipient`` is what would be sent to."""
+    """Why a send with the restricted key is refused, or None. ``recipient`` is what would be sent to."""
     payload = message.message
     if (
         payload.kind != "text"
@@ -52,7 +67,62 @@ def refusal(message: object, recipient: str) -> str | None:
         or getattr(getattr(message, "recipient", None), "type", None) == "group"
     ):
         return "message_kind"
-    number, _, domain = str(recipient or "").partition("@")
-    if domain not in {"", "s.whatsapp.net"} or number not in allowed_recipients():
+    if not _allowed_number(recipient):
         return "recipient"
     return None
+
+
+def idempotency_scope(key: str) -> str:
+    """Keeps the restricted key's idempotency keys apart from production's."""
+    return "r:" + hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+def is_restricted_webhook(url: str) -> bool:
+    host = (urlsplit(str(url or "")).hostname or "").rstrip(".").lower()
+    return bool(host) and host in _csv("restricted_webhook_hosts")
+
+
+def _without_raw_batches(value: Any) -> Any:
+    # "metaCloud" is the whole provider POST: it can carry other people's messages.
+    if isinstance(value, dict):
+        return {key: _without_raw_batches(item) for key, item in value.items() if key not in {"metaCloud", "raw"}}
+    if isinstance(value, list):
+        return [_without_raw_batches(item) for item in value]
+    return value
+
+
+def payload_for_restricted_webhook(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """What a restricted webhook may receive from ``payload``, or None for nothing."""
+    instance = _setting("restricted_key_instance")
+    if not instance or str(payload.get("instance") or "") != instance:
+        return None
+    message = payload.get("message") if isinstance(payload.get("message"), dict) else {}
+    context = payload.get("context") if isinstance(payload.get("context"), dict) else {}
+    chat = context.get("chat") if isinstance(context.get("chat"), dict) else {}
+    if chat.get("isGroup") or message.get("participant"):
+        return None
+    if payload.get("direction") == "inbound" and not message.get("fromMe"):
+        allowed = _allowed_number(payload.get("sender")) and _allowed_number(message.get("from"))
+        if chat.get("jid"):
+            allowed = allowed and _allowed_number(chat.get("jid"))
+    elif payload.get("subtype") == "message_status":
+        allowed = _allowed_number(payload.get("recipient"))
+    else:
+        allowed = False
+    return _without_raw_batches(payload) if allowed else None
+
+
+def report() -> None:
+    """Say at startup what the exception opens, and when it is half configured."""
+    parts = {
+        "key": bool(_setting("restricted_key_sha256")),
+        "instance": _setting("restricted_key_instance"),
+        "recipients": len(allowed_recipients()),
+        "webhook_hosts": sorted(_csv("restricted_webhook_hosts")),
+    }
+    if not any(parts.values()):
+        return
+    if all(parts.values()):
+        logger.warning("restricted_access_active", **parts)
+    else:
+        logger.error("restricted_access_incomplete", **parts)
