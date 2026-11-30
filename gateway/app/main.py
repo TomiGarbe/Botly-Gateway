@@ -7,8 +7,8 @@ from fastapi.responses import JSONResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
-from slowapi.util import get_remote_address
 
+from app.core.client_ip import TrustedProxyMiddleware, client_ip
 from app.core.config import ephemeral_state_paths, get_settings
 from app.core.logging import setup_logging, get_logger
 from app.middleware.auth import AuthMiddleware
@@ -46,8 +46,8 @@ async def _automation_instances() -> list[dict]:
 _automation_scheduler = AutomationScheduler(_automation_instances)
 _operation_worker = OperationWorker(_automation_instances)
 
-# Rate limiter - usa IP como clave por defecto
-limiter = Limiter(key_func=get_remote_address, default_limits=[settings.rate_limit_default])
+# Rate limiter: la clave es la IP real del cliente (CF-Connecting-IP), no X-Forwarded-For
+limiter = Limiter(key_func=client_ip, default_limits=[settings.rate_limit_default])
 
 
 async def _startup_recovery() -> None:
@@ -224,3 +224,5 @@ app = CORSMiddleware(
     max_age=600,
 )
 app = CorsDiagnosticsMiddleware(app)
+# Afuera de todo: IP del cliente y esquema sólo desde proxies de confianza.
+app = TrustedProxyMiddleware(app, settings.forwarded_allow_ips)
