@@ -214,11 +214,11 @@ def test_account_groups_of_production_ignore_the_dev_webhook(monkeypatch):
     dev = {"id": "d", "enabled": True, "url": "https://dev.botly.com.ar/api/v1/webhook/inbound"}
     monkeypatch.setattr(instance_webhooks, "list_instance_webhooks", lambda *a, **k: [dev, prod])
     parsed = SimpleNamespace(enabled=True, admission="account", excludedGroups=[], authorizedGroups=[],
-                             connectionRef="c1", coreChannelId="core")
+                             connectionRef="c1", coreChannelId="core", bindingId="b1")
     monkeypatch.setattr(GroupPolicy, "model_validate", classmethod(lambda cls, value: parsed))
     monkeypatch.setattr(group_transport, "get_settings", lambda: SimpleNamespace(enable_group_messages=True))
-    record = {"id": "c1", "legacy_name": "evolution_instance",
-              "core_channel": {"channelId": "core", "inboundUrl": prod["url"], "groupTransport": {}}}
+    record = {"id": "c1", "legacy_name": "evolution_instance", "provider_id": "evolution", "channel_id": "whatsapp",
+              "core_channel": {"channelId": "core", "bindingId": "b1", "inboundUrl": prod["url"], "groupTransport": {}}}
     assert group_transport.require_policy(record) is parsed
 
 
