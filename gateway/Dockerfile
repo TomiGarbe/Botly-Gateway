@@ -20,8 +20,11 @@ COPY app/ ./app/
 
 EXPOSE 9000
 
-# --proxy-headers + --forwarded-allow-ips: sin esto uvicorn ignora el
-# X-Forwarded-Proto de Nginx (llega desde la IP del bridge Docker, no 127.0.0.1)
-# y los redirects de FastAPI salen como http://, que el navegador bloquea por
-# mixed content. Solo es seguro con el puerto publicado en loopback.
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "9000", "--proxy-headers", "--forwarded-allow-ips", "*"]
+# --proxy-headers: uvicorn toma X-Forwarded-Proto/For sólo de los proxies de
+# FORWARDED_ALLOW_IPS (loopback y redes privadas: cloudflared, Nginx o el bridge
+# de Docker). Sin esto los redirects salen como http:// (mixed content). Nunca
+# "*": con "*" uvicorn toma el primer X-Forwarded-For, que elige el cliente. La
+# clave del rate limit es CF-Connecting-IP (app/core/client_ip.py). Sólo es
+# seguro con el puerto publicado en loopback.
+ENV FORWARDED_ALLOW_IPS=127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "9000", "--proxy-headers"]
