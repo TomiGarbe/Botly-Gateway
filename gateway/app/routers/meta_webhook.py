@@ -18,6 +18,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import PlainTextResponse
 
+from app.core.client_ip import client_ip
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.routers.webhooks import _to_bot_payload, _forward_to_instance_webhooks, _track_background_task, _forward_tasks
@@ -413,7 +414,7 @@ async def receive_meta_webhook(request: Request) -> dict[str, Any]:
     body = await request.body()
     request_id = str(uuid.uuid4())[:12]
     started_at = time.perf_counter()
-    source_ip = request.client.host if request.client else "unknown"
+    source_ip = client_ip(request)
     signature = request.headers.get("X-Hub-Signature-256")
     logger.info(
         "[META_INBOUND][RECEIVED] webhook received",

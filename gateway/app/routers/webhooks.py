@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import PlainTextResponse
 
+from app.core.client_ip import client_ip
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.core.secret_protection import SecretRedactor
@@ -328,7 +329,7 @@ async def receive_webhook(request: Request):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Body JSON invalido. Envia un objeto JSON de webhook.")
     request_id = str(uuid.uuid4())[:12]
     instance = str(payload.get("instance", "unknown"))
-    source_ip = request.client.host if request.client else "unknown"
+    source_ip = client_ip(request)
     header_presence = {
         "apikey": bool(request.headers.get("apikey")),
         "x_api_key": bool(request.headers.get("x-api-key")),
