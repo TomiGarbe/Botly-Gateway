@@ -9,6 +9,10 @@ An empty recipient list allows nobody. Delete this module and the two settings w
 from __future__ import annotations
 
 from app.core.config import get_settings
+from app.core.logging import get_logger
+from app.services.instance_auth import get_instance_key_info
+
+logger = get_logger(__name__)
 
 ALLOWED_INSTANCE_KEY_PATH = "/v1/outbound/messages"
 
@@ -19,6 +23,16 @@ def _csv(value: object) -> frozenset[str]:
 
 def is_restricted(instance_name: str | None) -> bool:
     return str(instance_name or "").strip() in _csv(getattr(get_settings(), "restricted_instances", ""))
+
+
+def report() -> None:
+    """Say at startup what is restricted: a wrong name restricts nothing, so it must be visible."""
+    for name in sorted(_csv(getattr(get_settings(), "restricted_instances", ""))):
+        if get_instance_key_info(name).get("hasApiKey"):
+            logger.warning("restricted_instance_active", instance=name, recipients=len(allowed_recipients()))
+        else:
+            logger.error("restricted_instance_unknown_name", instance=name,
+                         detail="No instance key with this name: nothing is restricted by it.")
 
 
 def allowed_recipients() -> frozenset[str]:

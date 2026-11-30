@@ -98,6 +98,19 @@ def test_other_instances_are_not_affected(settings):
         _deliver(recipient="5491199999999")
 
 
+def test_startup_says_when_a_name_restricts_nothing(monkeypatch, settings):
+    seen = []
+    monkeypatch.setattr(restricted, "logger", SimpleNamespace(
+        warning=lambda event, **kw: seen.append((event, kw["instance"])),
+        error=lambda event, **kw: seen.append((event, kw["instance"]))))
+    monkeypatch.setattr(restricted, "get_instance_key_info",
+                        lambda name: {"hasApiKey": name == "evolution_instance"})
+    settings.restricted_instances = "evolution_instance,typo"
+    restricted.report()
+    assert seen == [("restricted_instance_active", "evolution_instance"),
+                    ("restricted_instance_unknown_name", "typo")]
+
+
 def _call(path: str, method: str = "POST") -> int:
     request = Request({"type": "http", "method": method, "path": path,
                        "headers": [(b"authorization", b"Bearer instance-token")]})
