@@ -6,11 +6,11 @@ Production keeps using the instance and its key unchanged. On top of that:
   ``RESTRICTED_KEY_INSTANCE``, reaches only ``POST /v1/outbound/messages``, and only sends plain
   text to a number in ``RESTRICTED_RECIPIENTS``. Nothing the Gateway would download, no quote,
   no group.
-* A webhook whose host is in ``RESTRICTED_WEBHOOK_HOSTS`` only receives, from that instance, the
+* A webhook to the DEV host (and to any host in ``RESTRICTED_WEBHOOK_HOSTS``) only receives, from that instance, the
   messages (and delivery statuses) of those numbers, without the provider's raw batch.
 
 Everything fails closed: without numbers nothing is sent or forwarded. Delete this module and the
-four settings with the exception.
+settings with the exception, after deleting the DEV webhook.
 """
 from __future__ import annotations
 
@@ -25,6 +25,9 @@ from app.core.logging import get_logger
 logger = get_logger(__name__)
 
 ALLOWED_KEY_PATH = "/v1/outbound/messages"
+# Always filtered, with or without settings: a missing or mistyped variable must never open production
+# traffic to the DEV host. RESTRICTED_WEBHOOK_HOSTS adds aliases.
+DEV_WEBHOOK_HOSTS = frozenset({"dev.botly.com.ar"})
 _WHATSAPP_DOMAINS = {"", "s.whatsapp.net"}
 
 
@@ -79,7 +82,7 @@ def idempotency_scope(key: str) -> str:
 
 def is_restricted_webhook(url: str) -> bool:
     host = (urlsplit(str(url or "")).hostname or "").rstrip(".").lower()
-    return bool(host) and host in _csv("restricted_webhook_hosts")
+    return bool(host) and host in DEV_WEBHOOK_HOSTS | _csv("restricted_webhook_hosts")
 
 
 def _without_raw_batches(value: Any) -> Any:
@@ -118,11 +121,10 @@ def report() -> None:
         "key": bool(_setting("restricted_key_sha256")),
         "instance": _setting("restricted_key_instance"),
         "recipients": len(allowed_recipients()),
-        "webhook_hosts": sorted(_csv("restricted_webhook_hosts")),
     }
     if not any(parts.values()):
         return
     if all(parts.values()):
-        logger.warning("restricted_access_active", **parts)
+        logger.warning("restricted_access_active", extra_hosts=sorted(_csv("restricted_webhook_hosts")), **parts)
     else:
         logger.error("restricted_access_incomplete", **parts)

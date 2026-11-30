@@ -189,6 +189,22 @@ def test_the_production_webhook_is_not_filtered():
     assert not restricted.is_restricted_webhook("https://api.botly.com.ar/api/v1/webhook/inbound")
 
 
+def test_without_any_setting_the_dev_host_receives_nothing(settings):
+    for name in ("restricted_key_sha256", "restricted_key_instance", "restricted_recipients",
+                 "restricted_webhook_hosts"):
+        setattr(settings, name, "")
+    assert restricted.is_restricted_webhook("https://dev.botly.com.ar/api/v1/webhook/inbound")
+    assert restricted.payload_for_restricted_webhook(_inbound(ALLOWED)) is None
+
+
+def test_the_dev_webhook_is_never_the_one_production_manages():
+    from app.services.connection_operations import _own_hooks
+
+    dev = {"id": "d", "url": "https://dev.botly.com.ar/api/v1/webhook/inbound"}
+    prod = {"id": "p", "url": "http://botly-api:8000/api/v1/webhook/inbound"}
+    assert _own_hooks([dev, prod]) == [prod]
+
+
 # --- startup ---------------------------------------------------------------------------------------
 
 def test_startup_says_what_is_open_or_half_configured(monkeypatch, settings):
@@ -196,9 +212,9 @@ def test_startup_says_what_is_open_or_half_configured(monkeypatch, settings):
     monkeypatch.setattr(restricted, "logger", SimpleNamespace(
         warning=lambda event, **kw: seen.append(event), error=lambda event, **kw: seen.append(event)))
     restricted.report()
-    settings.restricted_webhook_hosts = ""
+    settings.restricted_recipients = ""
     restricted.report()
-    for name in ("restricted_key_sha256", "restricted_key_instance", "restricted_recipients"):
+    for name in ("restricted_key_sha256", "restricted_key_instance"):
         setattr(settings, name, "")
     restricted.report()
     assert seen == ["restricted_access_active", "restricted_access_incomplete"]
