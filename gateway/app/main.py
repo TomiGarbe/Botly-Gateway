@@ -8,7 +8,7 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 
-from app.core.client_ip import client_ip
+from app.core.client_ip import TrustedProxyMiddleware, client_ip
 from app.core.config import ephemeral_state_paths, get_settings
 from app.core.logging import setup_logging, get_logger
 from app.middleware.auth import AuthMiddleware
@@ -222,3 +222,5 @@ app = CORSMiddleware(
     max_age=600,
 )
 app = CorsDiagnosticsMiddleware(app)
+# Afuera de todo: IP del cliente y esquema sólo desde proxies de confianza.
+app = TrustedProxyMiddleware(app, settings.forwarded_allow_ips)

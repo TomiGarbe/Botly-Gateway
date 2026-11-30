@@ -20,11 +20,12 @@ COPY app/ ./app/
 
 EXPOSE 9000
 
-# --proxy-headers: uvicorn toma X-Forwarded-Proto/For sólo de los proxies de
-# FORWARDED_ALLOW_IPS (loopback y redes privadas: cloudflared, Nginx o el bridge
-# de Docker). Sin esto los redirects salen como http:// (mixed content). Nunca
-# "*": con "*" uvicorn toma el primer X-Forwarded-For, que elige el cliente. La
-# clave del rate limit es CF-Connecting-IP (app/core/client_ip.py). Sólo es
-# seguro con el puerto publicado en loopback.
+# Sin --proxy-headers de uvicorn: con "--forwarded-allow-ips *" tomaba el primer
+# X-Forwarded-For, que elige el cliente. TrustedProxyMiddleware (app/core/client_ip.py)
+# toma la IP de CF-Connecting-IP y el esquema de X-Forwarded-Proto sólo si la
+# conexión llega desde FORWARDED_ALLOW_IPS (loopback o bridge de Docker, donde
+# entra cloudflared/Nginx); si llega directo al puerto, los ignora. Sin el esquema
+# los redirects saldrían como http:// (mixed content). El puerto se publica sólo
+# en loopback.
 ENV FORWARDED_ALLOW_IPS=127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "9000", "--proxy-headers"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "9000", "--no-proxy-headers"]
