@@ -81,7 +81,10 @@ def idempotency_scope(key: str) -> str:
 
 
 def is_restricted_webhook(url: str) -> bool:
-    host = (urlsplit(str(url or "")).hostname or "").rstrip(".").lower()
+    try:
+        host = (urlsplit(str(url or "")).hostname or "").rstrip(".").lower()
+    except ValueError:  # malformed: nothing can be sent to it either, so it stays as before
+        return False
     return bool(host) and host in DEV_WEBHOOK_HOSTS | _csv("restricted_webhook_hosts")
 
 

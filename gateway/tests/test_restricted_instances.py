@@ -187,6 +187,7 @@ def test_every_url_on_the_dev_host_is_filtered_before_anything_is_stored(monkeyp
 def test_the_production_webhook_is_not_filtered():
     assert not restricted.is_restricted_webhook("http://botly-api:8000/api/v1/webhook/inbound")
     assert not restricted.is_restricted_webhook("https://api.botly.com.ar/api/v1/webhook/inbound")
+    assert not restricted.is_restricted_webhook("http://[x")  # malformed: no exception
 
 
 def test_without_any_setting_the_dev_host_receives_nothing(settings):
