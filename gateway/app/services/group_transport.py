@@ -6,6 +6,7 @@ from app.core.logging import get_logger
 from app.models.canonical_v2 import CanonicalInboundV2, GroupPolicy, valid_group_id
 from app.services.connection_registry import get_connection_registry
 from app.services.group_participants import author_phone
+from app.services.restricted_instances import own_hooks
 
 logger = get_logger(__name__)
 
@@ -23,7 +24,7 @@ def require_policy(record, *, group_id=None, policy=None):
         raise ValueError('Group transport disabled')
     if policy is None and parsed.admission == 'account':
         from app.services.instance_webhooks import list_instance_webhooks
-        hooks = [h for h in list_instance_webhooks(record['legacy_name']) if h.get('enabled')]
+        hooks = own_hooks([h for h in list_instance_webhooks(record['legacy_name']) if h.get('enabled')])
         if len(hooks) != 1 or hooks[0].get('url') != binding.get('inboundUrl'):
             raise ValueError('Account webhook changed')
     if group_id is not None and (not valid_group_id(group_id) or group_id in parsed.excludedGroups

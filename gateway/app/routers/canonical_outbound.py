@@ -21,6 +21,7 @@ async def send_canonical_outbound_message(
         return await CanonicalOutboundService().deliver(
             message=body,
             authenticated_instance=getattr(request.state, "auth_instance", None),
+            restricted=bool(getattr(request.state, "restricted", False)),
         )
     except CanonicalOutboundError as exc:
         raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": str(exc)}) from exc

@@ -192,6 +192,11 @@ class Settings(BaseSettings):
     # Meta llama al Gateway directamente y firma cada POST con META_APP_SECRET.
     meta_webhook_verify_token: str = ""
     meta_webhook_require_signature: bool = True
+    # Limited second access to one instance (see services/restricted_instances.py).
+    restricted_key_sha256: str = ""
+    restricted_key_instance: str = ""
+    restricted_recipients: str = ""
+    restricted_webhook_hosts: str = ""
     # Instagram API with Instagram Login. This is intentionally separate from
     # META_APP_ID, which remains the app identifier for Meta/WhatsApp flows.
     # Both are validated lazily when an Instagram authorization is started, so

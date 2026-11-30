@@ -14,6 +14,7 @@ from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.core.secret_protection import SecretRedactor
 from app.services.instance_webhooks import append_dispatch_history, build_auth_headers, build_auth_query_params, mask_headers_for_log
+from app.services.restricted_instances import is_restricted_webhook, payload_for_restricted_webhook
 
 logger = get_logger(__name__)
 settings = get_settings()
@@ -174,6 +175,13 @@ async def dispatch_webhook_with_retry(
     event_id = str(payload.get("id") or "").strip() or None
     dispatch_started_at = int(time.time() * 1000)
     url = str(item.get("url") or "")
+    if is_restricted_webhook(url):
+        # Filtered before anything is stored: every dispatch path to that host goes through here.
+        allowed = payload_for_restricted_webhook(payload)
+        if allowed is None:
+            return {"ok": True, "status": "filtered", "statusCode": 0, "retriesUsed": 0, "latencyMs": 0.0,
+                    "deliveryId": None}
+        payload = allowed
     if not url.startswith(("http://", "https://")):
         delivery = append_dispatch_history(
             instance_name,
