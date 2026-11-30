@@ -14,7 +14,7 @@ from app.services.connection_setups import ConnectionSetupConflictError, Connect
 from app.services.instances_contract import normalize_instance
 from app.services.meta import get_meta_onboarding_orchestrator
 from app.platforms.meta import MetaPlatformError
-from app.services.authorization import require_reviewer_connection_access
+from app.services.authorization import is_meta_reviewer, require_reviewer_connection_access
 from app.services.authorization import require_reviewer_client_access
 
 logger = get_logger(__name__)
@@ -65,6 +65,14 @@ async def complete_signup(body: MetaSignupCompleteRequest, request: Request):
             raise HTTPException(status_code=404, detail="Connection not found")
     else:
         instance_name = body.instance_name
+        if instance_name and is_meta_reviewer(getattr(request.state, "user", None)):
+            # A reviewer may only complete a signup on a connection of its own business,
+            # otherwise it could overwrite another client's Meta credentials.
+            try:
+                connection = await connection_service.get_connection_by_runtime_name(instance_name)
+            except ConnectionNotFoundError:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No tenés acceso a este business.")
+            require_reviewer_connection_access(request, connection)
     if not instance_name:
         raise HTTPException(status_code=422, detail="Connection target is required")
     try:
