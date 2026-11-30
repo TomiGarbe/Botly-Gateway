@@ -17,6 +17,7 @@ from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.core.secret_protection import SecretRedactor
 from app.services.connections import ConnectionService, get_connection_service
+from app.services.restricted_instances import is_restricted_webhook
 from app.services.core_channel_credentials import CoreChannelCredentialStore, get_core_channel_credential_store
 
 
@@ -372,6 +373,10 @@ class CoreInboundDispatcher:
             except (ValueError, TypeError, KeyError, AttributeError):
                 self._permanent(delivery, "group_authorization_revoked_or_binding_changed")
                 return
+        if is_restricted_webhook(url):
+            # This path is not filtered by number: it never delivers to the DEV host.
+            self._permanent(delivery, "restricted_webhook_host")
+            return
         if not url:
             self._permanent(delivery, "core_inbound_url_missing")
             return

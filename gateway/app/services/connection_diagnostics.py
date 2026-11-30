@@ -11,6 +11,7 @@ from app.services.core_channel_credentials import get_core_channel_credential_st
 from app.services.core_inbound_dispatcher import get_core_inbound_dispatcher
 from app.services.instance_webhooks import list_instance_webhooks
 from app.services.normalization import list_events
+from app.services.restricted_instances import own_hooks
 
 
 def _now() -> str:
@@ -79,7 +80,7 @@ class ConnectionDiagnosticsService:
         if runtime is not None:
             self._registry.update_connection_record(connection_id, {"last_heartbeat_at": now, "updated_at": now})
         credential = self._credentials.get_official_credentials_info(runtime_name)
-        webhooks = list_instance_webhooks(runtime_name, reveal_secrets=False)
+        webhooks = own_hooks(list_instance_webhooks(runtime_name, reveal_secrets=False))
         webhook = webhooks[0] if webhooks else None
         events = self._events_reader(instance=runtime_name, limit=500)
         latest_error = next((event for event in events if self._is_error(event)), None)

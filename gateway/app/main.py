@@ -25,6 +25,7 @@ from app.services.connection_setups import get_connection_setup_service
 from app.services.connection_setup_cleanup import ConnectionSetupCleanupWorker
 from app.services.core_inbound_dispatcher import CoreInboundDeliveryWorker
 from app.services.instance_webhooks import protect_stored_webhook_secrets
+from app.services.restricted_instances import report as report_restricted_instances
 from app.services.users import bootstrap_initial_admin, bootstrap_meta_reviewer, ensure_meta_review_business
 
 settings = get_settings()
@@ -77,6 +78,7 @@ async def _startup_recovery() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    report_restricted_instances()
     logger.info("gateway_starting", port=settings.gateway_port, debug=settings.debug)
     ephemeral = ephemeral_state_paths(settings)
     if ephemeral and settings.environment == "production":
