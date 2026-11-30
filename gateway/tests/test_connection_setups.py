@@ -319,3 +319,51 @@ def test_meta_checkpoint_never_receives_automatic_cleanup(monkeypatch, tmp_path)
 
     assert result["state"] == "cleanup_pending"
     assert result["cleanup"]["last_error"] == "manual_verification_required"
+
+
+def _instance_signup_client(monkeypatch, *, owner_client: str | None, reviewer_business: str | None):
+    """Signup by bare instance_name; owner_client=None means no connection has that runtime name."""
+    runs: list[str] = []
+
+    class _ConnectionService:
+        async def get_connection_by_runtime_name(self, instance_name: str):
+            if owner_client is None:
+                raise meta_signup_router.ConnectionNotFoundError(instance_name)
+            return SimpleNamespace(id="conn-1", client_id=owner_client)
+
+    class _Orchestrator:
+        async def run(self, *, instance_name: str, **_kwargs):
+            runs.append(instance_name)
+            return SimpleNamespace(instance=None, credentials=SimpleNamespace(phone_number_id="phone-1", business_account_id="waba-1"))
+
+    monkeypatch.setattr(meta_signup_router, "get_connection_service", lambda: _ConnectionService())
+    monkeypatch.setattr(meta_signup_router, "get_meta_onboarding_orchestrator", lambda: _Orchestrator())
+    monkeypatch.setattr(meta_signup_router.instance_auth, "ensure_instance_key", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(meta_signup_router, "audit_event", lambda *_args, **_kwargs: None)
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def user(request, call_next):
+        if reviewer_business is not None:
+            request.state.user = SimpleNamespace(role="meta_reviewer", business_id=reviewer_business)
+        return await call_next(request)
+
+    app.include_router(meta_signup_router.router)
+    payload = {"instance_name": "cloud_victim", "code": "oauth-code", "business_account_id": "waba-1"}
+    return TestClient(app).post("/meta/signup/complete", json=payload), runs
+
+
+@pytest.mark.parametrize("owner_client", ["victim-client", None])
+def test_reviewer_cannot_complete_signup_on_an_instance_it_does_not_own(monkeypatch, owner_client) -> None:
+    response, runs = _instance_signup_client(monkeypatch, owner_client=owner_client, reviewer_business="review-business")
+
+    assert response.status_code == 403
+    assert runs == []  # Meta is never called and no credentials are written
+
+
+def test_reviewer_and_operator_can_complete_signup_by_instance_name_when_allowed(monkeypatch) -> None:
+    own, own_runs = _instance_signup_client(monkeypatch, owner_client="review-business", reviewer_business="review-business")
+    operator, operator_runs = _instance_signup_client(monkeypatch, owner_client=None, reviewer_business=None)
+
+    assert (own.status_code, own_runs) == (201, ["cloud_victim"])
+    assert (operator.status_code, operator_runs) == (201, ["cloud_victim"])
