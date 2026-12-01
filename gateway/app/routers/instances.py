@@ -54,6 +54,13 @@ async def create_instance(body: CreateInstanceRequest):
     if not get_feature_service().connection_type_enabled(body.connection_type):
         raise HTTPException(status_code=404, detail="Connection type not available")
     instance_name = _validate_instance_name(body.instance_name)
+    if body.connection_type == "cloud" and body.business_id:
+        from app.services.waba_ownership import WabaAlreadyLinkedError, client_for_instance, ensure_waba_available
+
+        try:
+            ensure_waba_available(body.business_id, client_id=client_for_instance(instance_name), instance_name=instance_name)
+        except WabaAlreadyLinkedError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail()) from exc
     try:
         result = await _connection_manager.create(
             instance_name=instance_name,

@@ -29,7 +29,11 @@ from app.services.gateway_settings import (
 )
 from app.services.instances_contract import normalize_instance_list
 from app.services.evolution_webhook import ensure_evolution_webhook
+from app.core.logging import get_logger
+from app.services.connection_metadata import delete_connection_metadata
 from app.services.credential_manager import CredentialManager, ProviderAccountReference, get_credential_manager
+from app.services.instance_auth import delete_instance_key_record
+from app.services.instance_webhooks import delete_all_instance_webhooks
 from app.services.core_channel_credentials import CoreChannelCredentialStore, get_core_channel_credential_store
 from app.providers.instagram import MetaInstagramProvider
 from app.domain.models import ChannelId, ChannelStatus, MethodId, ProvisionedChannel, RuntimeId
@@ -39,6 +43,7 @@ from app.services.normalization import save_event
 _MIGRATION_CLIENT_ID = str(uuid5(NAMESPACE_URL, "botly-gateway:migrated-connections"))
 _WHATSAPP_CHANNEL = "whatsapp"
 _INSTAGRAM_CHANNEL = "instagram"
+logger = get_logger(__name__)
 
 
 def _now() -> str:
@@ -591,6 +596,28 @@ class ConnectionService:
         deleted = self._registry.delete_connection_record(connection_id)
         if deleted is None:
             raise ConnectionNotFoundError(connection_id)
+        self._delete_runtime_leftovers(self._runtime_name(record))
+
+    def _delete_runtime_leftovers(self, runtime_name: str) -> None:
+        """Remove what the Gateway keeps per runtime name once its connection is gone.
+
+        Without this an instance API key stayed enabled and webhooks kept their
+        destination after the connection was deleted. The registry delete has
+        already happened, so a failing step is logged and the others still run.
+        """
+        if not runtime_name:
+            return
+        steps = (
+            ("instance_api_key", lambda: delete_instance_key_record(runtime_name)),
+            ("instance_webhooks", lambda: delete_all_instance_webhooks(runtime_name)),
+            ("connection_metadata", lambda: delete_connection_metadata(runtime_name)),
+            ("official_credentials", lambda: self._credentials.delete_official_credentials(runtime_name)),
+        )
+        for name, step in steps:
+            try:
+                step()
+            except Exception as exc:  # noqa: BLE001 - one leftover must not block the others
+                logger.warning("connection_leftover_cleanup_failed", step=name, error_type=type(exc).__name__)
 
     def connection_runtime_name(self, connection_id: str) -> str:
         record = self._registry.connection_record_by_id(connection_id)

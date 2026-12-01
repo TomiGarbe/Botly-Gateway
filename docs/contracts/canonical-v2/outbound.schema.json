@@ -14,6 +14,7 @@
             "reaction",
             "location",
             "contact",
+            "template",
             "unknown"
           ],
           "title": "Kind",
@@ -289,6 +290,7 @@
             "reaction",
             "location",
             "contact",
+            "template",
             "unknown"
           ],
           "title": "Kind",
@@ -353,6 +355,17 @@
           "maxItems": 5,
           "title": "Contacts",
           "type": "array"
+        },
+        "template": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CanonicalTemplate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -378,6 +391,72 @@
         "emoji"
       ],
       "title": "CanonicalReaction",
+      "type": "object"
+    },
+    "CanonicalTemplate": {
+      "additionalProperties": false,
+      "description": "An approved WhatsApp (Meta) template: whatsapp-templates-v1.",
+      "properties": {
+        "name": {
+          "maxLength": 512,
+          "minLength": 1,
+          "pattern": "^[a-z0-9_]+$",
+          "title": "Name",
+          "type": "string"
+        },
+        "language": {
+          "maxLength": 16,
+          "minLength": 2,
+          "pattern": "^[a-z]{2,3}(_[A-Z]{2})?$",
+          "title": "Language",
+          "type": "string"
+        },
+        "parameters": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Parameters",
+          "type": "array"
+        },
+        "buttons": {
+          "items": {
+            "$ref": "#/$defs/CanonicalTemplateButton"
+          },
+          "maxItems": 10,
+          "title": "Buttons",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "language"
+      ],
+      "title": "CanonicalTemplate",
+      "type": "object"
+    },
+    "CanonicalTemplateButton": {
+      "additionalProperties": false,
+      "description": "Payload returned by Meta when the contact taps the quick-reply button at ``index``.",
+      "properties": {
+        "index": {
+          "maximum": 9,
+          "minimum": 0,
+          "title": "Index",
+          "type": "integer"
+        },
+        "payload": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Payload",
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "payload"
+      ],
+      "title": "CanonicalTemplateButton",
       "type": "object"
     },
     "CanonicalTrace": {

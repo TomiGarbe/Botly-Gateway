@@ -14,8 +14,9 @@ from app.core.logging import setup_logging, get_logger
 from app.middleware.auth import AuthMiddleware
 from app.middleware.cors_diagnostics import CorsDiagnosticsMiddleware
 from app.middleware.logging import RequestLoggingMiddleware
-from app.routers import alerts, analytics, auth, automations, canonical_outbound, channels, clients, connections, connection_setups, dashboard, instances, messages, operations, provider_deliveries, webhooks, webhook_center, media, instance_webhooks, meta_signup, meta_webhook, provisioning, settings as settings_router
+from app.routers import alerts, analytics, auth, automations, canonical_outbound, channels, clients, connections, connection_setups, dashboard, instances, messages, operations, provider_deliveries, webhooks, webhook_center, media, instance_webhooks, meta_signup, meta_webhook, provisioning, settings as settings_router, whatsapp_templates
 from app.routers import group_transport
+from app.adapters.evolution.errors import EvolutionError
 from app.connections import get_connection_manager
 from app.services.instances_contract import normalize_instance_list
 from app.services.automations import AutomationScheduler
@@ -24,6 +25,8 @@ from app.services.connections import get_connection_service
 from app.services.connection_setups import get_connection_setup_service
 from app.services.connection_setup_cleanup import ConnectionSetupCleanupWorker
 from app.services.core_inbound_dispatcher import CoreInboundDeliveryWorker
+from app.services.credential_manager import get_credential_manager
+from app.services.instance_auth import reencrypt_instance_api_keys
 from app.services.instance_webhooks import protect_stored_webhook_secrets
 from app.services.restricted_instances import report as report_restricted_instances
 from app.services.users import bootstrap_initial_admin, bootstrap_meta_reviewer, ensure_meta_review_business
@@ -48,6 +51,16 @@ _operation_worker = OperationWorker(_automation_instances)
 
 # Rate limiter: la clave es la IP real del cliente (CF-Connecting-IP), no X-Forwarded-For
 limiter = Limiter(key_func=client_ip, default_limits=[settings.rate_limit_default])
+
+
+async def _migrate_legacy_connections() -> int | None:
+    """Registra las instancias viejas de Evolution; sin Evolution (p. ej. una celda sólo con
+    canales oficiales) el Gateway arranca igual. Devuelve None si no se pudo consultar."""
+    try:
+        return await _connection_service.migrate_legacy_connections()
+    except EvolutionError as exc:
+        logger.warning("connection_domain_migration_skipped", reason="evolution_unavailable", status_code=exc.status_code, error=str(exc))
+        return None
 
 
 async def _startup_recovery() -> None:
@@ -107,10 +120,25 @@ async def lifespan(app: FastAPI):
     bootstrap_initial_admin()
     ensure_meta_review_business()
     bootstrap_meta_reviewer()
-    migrated_connections = await _connection_service.migrate_legacy_connections()
-    logger.info("connection_domain_migration_complete", inserted=migrated_connections, storage_path=settings.connection_registry_path)
+    migrated_connections = await _migrate_legacy_connections()
+    if migrated_connections is not None:
+        logger.info("connection_domain_migration_complete", inserted=migrated_connections, storage_path=settings.connection_registry_path)
     expired_setups = _connection_setup_service.expire_active()
     logger.info("connection_setup_expiration_complete", expired=expired_setups)
+    try:
+        rekeyed_api_keys = reencrypt_instance_api_keys()
+        logger.info("instance_api_keys_reencryption_complete", **rekeyed_api_keys, storage_path=settings.instance_api_keys_path)
+    except (OSError, RuntimeError) as exc:
+        # Authentication compares hashes, so only "reveal" depends on this;
+        # it must not keep the Gateway from starting.
+        logger.error("instance_api_keys_reencryption_failed", error_type=type(exc).__name__)
+    try:
+        rekeyed_credentials = get_credential_manager().reencrypt_stored_credentials()
+        logger.info("official_credentials_reencryption_complete", **rekeyed_credentials, storage_path=settings.official_credentials_path)
+    except (OSError, RuntimeError) as exc:
+        # Values an older key opens stay readable while it is configured, so a
+        # failed rewrite must not keep every channel from starting.
+        logger.error("official_credentials_reencryption_failed", error_type=type(exc).__name__)
     protected_webhooks = protect_stored_webhook_secrets()
     logger.info("instance_webhook_secret_protection_complete", migrated=protected_webhooks, storage_path=settings.instance_webhooks_path)
     logger.info("[BOOT][WEBHOOKS] instance webhook registry bootstrap", storage_path=settings.instance_webhooks_path)
@@ -166,6 +194,7 @@ api.include_router(provisioning.router)
 api.include_router(messages.router)
 api.include_router(group_transport.router)
 api.include_router(canonical_outbound.router)
+api.include_router(whatsapp_templates.router)
 api.include_router(provider_deliveries.router)
 api.include_router(analytics.router)
 api.include_router(webhooks.router)

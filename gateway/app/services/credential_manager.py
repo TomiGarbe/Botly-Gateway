@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import secrets
+import tempfile
 import time
 from base64 import urlsafe_b64encode
 from dataclasses import dataclass, field
@@ -17,6 +18,28 @@ from app.core.logging import get_logger
 from app.services.audit import audit_event
 
 logger = get_logger(__name__)
+
+
+def _dedupe(materials: list[str]) -> list[str]:
+    result: list[str] = []
+    for item in materials:
+        if item and item not in result:
+            result.append(item)
+    return result
+
+
+def _fernet(material: str) -> Fernet:
+    return Fernet(urlsafe_b64encode(hashlib.sha256(material.encode("utf-8")).digest()))
+
+
+def _open_with(materials: list[str], ciphertext: str) -> tuple[str, int] | None:
+    """Plaintext and the index of the key that opened it, or None."""
+    for index, material in enumerate(materials):
+        try:
+            return _fernet(material).decrypt(ciphertext.encode("ascii")).decode("utf-8"), index
+        except (InvalidToken, UnicodeDecodeError, UnicodeEncodeError, ValueError):
+            continue
+    return None
 
 
 def _now_iso() -> str:
@@ -175,56 +198,124 @@ class CredentialManager:
         return {"official": {}, "providerAccounts": {}}
 
     def _save(self, payload: dict[str, Any]) -> None:
+        """Replace the store atomically; each write gets its own private (0600) temporary file."""
         path = self._path()
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        tmp_path = f"{path}.tmp"
-        with open(tmp_path, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=True, indent=2, sort_keys=True)
+        directory = os.path.dirname(path) or "."
+        os.makedirs(directory, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", suffix=".tmp", dir=directory)
         try:
-            os.chmod(tmp_path, 0o600)
-        except OSError:
-            logger.debug("credential_store_chmod_skipped", path=tmp_path)
-        os.replace(tmp_path, path)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=True, indent=2, sort_keys=True)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_path, path)
+        except BaseException:
+            try:
+                os.unlink(tmp_path)
+            except FileNotFoundError:
+                pass
+            raise
+
+    @staticmethod
+    def _official_materials() -> list[str]:
+        """Current official key first, then keys that only read pre-rotation values.
+
+        The Gateway API key is only a backwards-compatible fallback; deployments
+        should set a dedicated OFFICIAL_CREDENTIALS_ENCRYPTION_KEY. Without a
+        current key the list is empty: the previous key never encrypts.
+        """
+        settings = get_settings()
+        configured_key = str(getattr(settings, "official_credentials_encryption_key", "") or "").strip()
+        previous_key = str(getattr(settings, "official_credentials_previous_encryption_key", "") or "").strip()
+        fallback_key = str(getattr(settings, "gateway_api_key", "") or "").strip()
+        primary = configured_key or fallback_key
+        if not primary:
+            return []
+        return _dedupe([primary, previous_key, fallback_key])
+
+    @staticmethod
+    def _provider_materials() -> list[str]:
+        """Dedicated provider key, or (outside production) the official chain."""
+        settings = get_settings()
+        dedicated = str(getattr(settings, "provider_credentials_encryption_key", "") or "").strip()
+        if dedicated:
+            return [dedicated]
+        environment = str(getattr(settings, "environment", "development") or "development").strip().lower()
+        if environment in {"production", "prod"}:
+            raise RuntimeError("PROVIDER_CREDENTIALS_ENCRYPTION_KEY is required in production")
+        return CredentialManager._official_materials()
 
     def _cipher(self) -> Fernet:
         """Return the local at-rest cipher without ever logging key material."""
-        settings = get_settings()
-        configured_key = str(getattr(settings, "official_credentials_encryption_key", "") or "").strip()
-        # The API key is only a backwards-compatible fallback. It is not stored
-        # in the credentials file, and deployments can (and should) set a
-        # dedicated OFFICIAL_CREDENTIALS_ENCRYPTION_KEY.
-        fallback_key = str(getattr(settings, "gateway_api_key", "") or "").strip()
-        material = configured_key or fallback_key
-        if not material:
+        materials = self._official_materials()
+        if not materials:
             raise RuntimeError("No hay clave configurada para cifrar credenciales oficiales")
-        return Fernet(urlsafe_b64encode(hashlib.sha256(material.encode("utf-8")).digest()))
+        return _fernet(materials[0])
 
     def _provider_cipher(self) -> Fernet:
         """Use dedicated material for OAuth provider-account credentials.
 
         Compatibility fallback is intentionally limited to development/test.
-        WhatsApp's existing ``official`` cipher remains unchanged.
         """
-        settings = get_settings()
-        dedicated = str(getattr(settings, "provider_credentials_encryption_key", "") or "").strip()
-        environment = str(getattr(settings, "environment", "development") or "development").strip().lower()
-        if not dedicated and environment in {"production", "prod"}:
-            raise RuntimeError("PROVIDER_CREDENTIALS_ENCRYPTION_KEY is required in production")
-        material = dedicated or str(getattr(settings, "official_credentials_encryption_key", "") or "").strip()
-        if not material:
-            material = str(getattr(settings, "gateway_api_key", "") or "").strip()
-        if not material:
+        materials = self._provider_materials()
+        if not materials:
             raise RuntimeError("No hay clave configurada para cifrar credenciales de provider")
-        return Fernet(urlsafe_b64encode(hashlib.sha256(material.encode("utf-8")).digest()))
+        return _fernet(materials[0])
 
     def _encrypt_secret(self, secret: str) -> str:
         return self._cipher().encrypt(secret.encode("utf-8")).decode("ascii")
 
     def _decrypt_secret(self, ciphertext: str, *, secret_name: str) -> str:
-        try:
-            return self._cipher().decrypt(ciphertext.encode("ascii")).decode("utf-8")
-        except (InvalidToken, UnicodeDecodeError) as exc:
-            raise RuntimeError(f"No se pudo descifrar {secret_name}; reconecta WhatsApp Oficial") from exc
+        materials = self._official_materials()
+        if not materials:
+            raise RuntimeError("No hay clave configurada para cifrar credenciales oficiales")
+        opened = _open_with(materials, ciphertext)
+        if opened is None:
+            raise RuntimeError(f"No se pudo descifrar {secret_name}; reconecta WhatsApp Oficial")
+        return opened[0]
+
+    def reencrypt_stored_credentials(self) -> dict[str, int]:
+        """Re-encrypt with the current key every stored secret an older key opens.
+
+        Unreadable values are kept untouched and counted; values are never
+        logged. Runs at startup, before any worker writes to the store.
+        """
+        payload = self._load()
+        migrated = 0
+        unreadable = 0
+        official_materials = self._official_materials()
+        targets: list[tuple[dict[str, Any], str, list[str]]] = []
+        for record in payload["official"].values():
+            if isinstance(record, dict):
+                for field_name in ("accessTokenCiphertext", "registrationPinCiphertext"):
+                    targets.append((record, field_name, official_materials))
+        provider_records = [record for record in payload.get("providerAccounts", {}).values() if isinstance(record, dict)]
+        if provider_records:
+            try:
+                provider_materials = self._provider_materials()
+            except RuntimeError:
+                # A provider configuration error must not stop the official
+                # credentials from leaving the old key: those are counted only.
+                provider_materials = []
+            targets.extend((record, "accessTokenCiphertext", provider_materials) for record in provider_records)
+        for record, field_name, materials in targets:
+            ciphertext = record.get(field_name)
+            if not isinstance(ciphertext, str) or not ciphertext.strip():
+                continue
+            opened = _open_with(materials, ciphertext)
+            if opened is None:
+                unreadable += 1
+                continue
+            plaintext, index = opened
+            if index == 0:
+                continue
+            record[field_name] = _fernet(materials[0]).encrypt(plaintext.encode("utf-8")).decode("ascii")
+            migrated += 1
+        if migrated:
+            self._save(payload)
+        if unreadable:
+            logger.error("credential_store_values_unreadable", values=unreadable)
+        return {"migrated": migrated, "unreadable": unreadable}
 
     def _encrypt_access_token(self, access_token: str) -> str:
         return self._encrypt_secret(access_token)
@@ -236,10 +327,13 @@ class CredentialManager:
         return self._provider_cipher().encrypt(access_token.encode("utf-8")).decode("ascii")
 
     def _decrypt_provider_access_token(self, ciphertext: str) -> str:
-        try:
-            return self._provider_cipher().decrypt(ciphertext.encode("ascii")).decode("utf-8")
-        except (InvalidToken, UnicodeDecodeError) as exc:
-            raise RuntimeError("No se pudo descifrar la credencial del provider; reconecta la cuenta") from exc
+        materials = self._provider_materials()
+        if not materials:
+            raise RuntimeError("No hay clave configurada para cifrar credenciales de provider")
+        opened = _open_with(materials, ciphertext)
+        if opened is None:
+            raise RuntimeError("No se pudo descifrar la credencial del provider; reconecta la cuenta")
+        return opened[0]
 
     def upsert_official_credentials(
         self,
@@ -437,6 +531,17 @@ class CredentialManager:
             if isinstance(record, dict) and str(record.get("phoneNumberId") or "").strip() == target:
                 return str(instance_name)
         return None
+
+    def find_instances_by_business_account_id(self, business_account_id: str) -> list[str]:
+        """Every Gateway instance on a WABA: templates and their webhooks belong to the WABA."""
+        target = str(business_account_id or "").strip()
+        if not target:
+            return []
+        return sorted(
+            str(instance_name)
+            for instance_name, record in self._load()["official"].items()
+            if isinstance(record, dict) and str(record.get("businessAccountId") or "").strip() == target
+        )
 
     def delete_official_credentials(self, instance_name: str) -> None:
         payload = self._load()
