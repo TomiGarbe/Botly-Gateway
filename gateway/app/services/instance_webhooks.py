@@ -107,8 +107,16 @@ def _backup_legacy_store_unlocked(store: dict[str, Any]) -> None:
 def _secret_ciphers() -> tuple[SecretCipher, ...]:
     settings = get_settings()
     configured = str(getattr(settings, "instance_webhooks_encryption_key", "") or "").strip()
+    previous = str(getattr(settings, "instance_webhooks_previous_encryption_key", "") or "").strip()
     fallback = str(getattr(settings, "gateway_api_key", "") or "").strip()
-    materials = [item for item in (configured, fallback) if item]
+    # The first cipher encrypts; the rest only decrypt values written before a
+    # rotation, which protect_stored_webhook_secrets re-encrypts at startup.
+    # Without a current key there is no cipher at all: the previous key must
+    # never become the one that encrypts.
+    primary = configured or fallback
+    if not primary:
+        return ()
+    materials = [item for item in (primary, previous, fallback) if item]
     return tuple(SecretCipher(item) for index, item in enumerate(materials) if item not in materials[:index])
 
 
@@ -467,8 +475,40 @@ def list_instance_webhooks(instance_name: str, reveal_secrets: bool = False) -> 
     return [_public_webhook(item, reveal_secrets=reveal_secrets) for item in clean]
 
 
+def _stored_secret_values(record: dict[str, Any]) -> list[str]:
+    """Stored values in every position the storage encryption protects."""
+    values: list[str] = []
+    auth = record.get("authConfig") if isinstance(record.get("authConfig"), dict) else {}
+    values.extend(str(auth.get(key) or "") for key in ("token", "apiKey", "password", "queryParamValue"))
+    headers = record.get("customHeaders") if isinstance(record.get("customHeaders"), dict) else {}
+    values.extend(str(item or "") for key, item in headers.items() if SecretRedactor.is_sensitive_name(key))
+    url = str(record.get("url") or "").strip()
+    try:
+        query = urlsplit(url).query
+    except ValueError:
+        query = ""
+    values.extend(item for key, item in parse_qsl(query, keep_blank_values=True) if SecretRedactor.is_sensitive_name(key))
+    return [item for item in values if item.strip()]
+
+
+def _needs_protection(record: dict[str, Any]) -> bool:
+    """True if a secret is still plaintext or only an older key opens it."""
+    for value in _stored_secret_values(record):
+        if not SecretCipher.is_encrypted(value):
+            return True
+        try:
+            _secret_cipher().decrypt_or_legacy(value)
+        except RuntimeError:
+            return True
+    return False
+
+
 def protect_stored_webhook_secrets() -> int:
-    """Upgrade legacy plaintext webhook credentials without deleting records."""
+    """Encrypt legacy plaintext and re-encrypt older-key values with the current key.
+
+    If no configured key opens a secret it raises before writing anything, so
+    a wrong key stops the Gateway instead of running with broken webhooks.
+    """
     with _LOCK:
         store = _read_store_unlocked()
         changed = 0
@@ -476,10 +516,12 @@ def protect_stored_webhook_secrets() -> int:
             if not isinstance(raw_list, list):
                 continue
             clean = [_hydrate_webhook(str(instance_name), item) for item in raw_list if isinstance(item, dict)]
-            protected = [_webhook_for_storage(str(instance_name), item) for item in clean]
-            if protected != raw_list:
-                store["instances"][instance_name] = protected
-                changed += len(clean)
+            # Encryption is randomised, so compare by need, not by bytes: the
+            # count then reports only what was still pending.
+            if not any(_needs_protection(item) for item in raw_list if isinstance(item, dict)):
+                continue
+            store["instances"][instance_name] = [_webhook_for_storage(str(instance_name), item) for item in clean]
+            changed += len(clean)
         if changed:
             # `store` still contains every unmodified instance except the ones
             # upgraded above; read the original once more for the rollback copy.
