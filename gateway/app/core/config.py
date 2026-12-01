@@ -142,6 +142,10 @@ class Settings(BaseSettings):
     # so existing installations remain operable; production deployments should
     # provide a distinct, high-entropy value.
     official_credentials_encryption_key: str = ""
+    # Key rotation: the official key being replaced. It only decrypts; on
+    # startup every value it opens is re-encrypted with the current key.
+    # Remove it once the startup log reports migrated=0 and unreadable=0.
+    official_credentials_previous_encryption_key: str = ""
     # Dedicated key for provider-account OAuth credentials. Production must not
     # fall back to GATEWAY_API_KEY when storing these long-lived tokens.
     provider_credentials_encryption_key: str = ""

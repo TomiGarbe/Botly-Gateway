@@ -25,6 +25,7 @@ from app.services.connections import get_connection_service
 from app.services.connection_setups import get_connection_setup_service
 from app.services.connection_setup_cleanup import ConnectionSetupCleanupWorker
 from app.services.core_inbound_dispatcher import CoreInboundDeliveryWorker
+from app.services.credential_manager import get_credential_manager
 from app.services.instance_auth import reencrypt_instance_api_keys
 from app.services.instance_webhooks import protect_stored_webhook_secrets
 from app.services.restricted_instances import report as report_restricted_instances
@@ -131,6 +132,13 @@ async def lifespan(app: FastAPI):
         # Authentication compares hashes, so only "reveal" depends on this;
         # it must not keep the Gateway from starting.
         logger.error("instance_api_keys_reencryption_failed", error_type=type(exc).__name__)
+    try:
+        rekeyed_credentials = get_credential_manager().reencrypt_stored_credentials()
+        logger.info("official_credentials_reencryption_complete", **rekeyed_credentials, storage_path=settings.official_credentials_path)
+    except (OSError, RuntimeError) as exc:
+        # Values an older key opens stay readable while it is configured, so a
+        # failed rewrite must not keep every channel from starting.
+        logger.error("official_credentials_reencryption_failed", error_type=type(exc).__name__)
     protected_webhooks = protect_stored_webhook_secrets()
     logger.info("instance_webhook_secret_protection_complete", migrated=protected_webhooks, storage_path=settings.instance_webhooks_path)
     logger.info("[BOOT][WEBHOOKS] instance webhook registry bootstrap", storage_path=settings.instance_webhooks_path)
