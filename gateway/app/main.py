@@ -57,7 +57,7 @@ async def _migrate_legacy_connections() -> int | None:
     try:
         return await _connection_service.migrate_legacy_connections()
     except EvolutionError as exc:
-        logger.warning("connection_domain_migration_skipped", reason="evolution_unavailable", error=str(exc))
+        logger.warning("connection_domain_migration_skipped", reason="evolution_unavailable", status_code=exc.status_code, error=str(exc))
         return None
 
 
