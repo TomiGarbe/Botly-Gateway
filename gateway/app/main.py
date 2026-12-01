@@ -16,6 +16,7 @@ from app.middleware.cors_diagnostics import CorsDiagnosticsMiddleware
 from app.middleware.logging import RequestLoggingMiddleware
 from app.routers import alerts, analytics, auth, automations, canonical_outbound, channels, clients, connections, connection_setups, dashboard, instances, messages, operations, provider_deliveries, webhooks, webhook_center, media, instance_webhooks, meta_signup, meta_webhook, provisioning, settings as settings_router, whatsapp_templates
 from app.routers import group_transport
+from app.adapters.evolution.errors import EvolutionError
 from app.connections import get_connection_manager
 from app.services.instances_contract import normalize_instance_list
 from app.services.automations import AutomationScheduler
@@ -48,6 +49,16 @@ _operation_worker = OperationWorker(_automation_instances)
 
 # Rate limiter: la clave es la IP real del cliente (CF-Connecting-IP), no X-Forwarded-For
 limiter = Limiter(key_func=client_ip, default_limits=[settings.rate_limit_default])
+
+
+async def _migrate_legacy_connections() -> int | None:
+    """Registra las instancias viejas de Evolution; sin Evolution (p. ej. una celda sólo con
+    canales oficiales) el Gateway arranca igual. Devuelve None si no se pudo consultar."""
+    try:
+        return await _connection_service.migrate_legacy_connections()
+    except EvolutionError as exc:
+        logger.warning("connection_domain_migration_skipped", reason="evolution_unavailable", error=str(exc))
+        return None
 
 
 async def _startup_recovery() -> None:
@@ -107,8 +118,9 @@ async def lifespan(app: FastAPI):
     bootstrap_initial_admin()
     ensure_meta_review_business()
     bootstrap_meta_reviewer()
-    migrated_connections = await _connection_service.migrate_legacy_connections()
-    logger.info("connection_domain_migration_complete", inserted=migrated_connections, storage_path=settings.connection_registry_path)
+    migrated_connections = await _migrate_legacy_connections()
+    if migrated_connections is not None:
+        logger.info("connection_domain_migration_complete", inserted=migrated_connections, storage_path=settings.connection_registry_path)
     expired_setups = _connection_setup_service.expire_active()
     logger.info("connection_setup_expiration_complete", expired=expired_setups)
     protected_webhooks = protect_stored_webhook_secrets()
