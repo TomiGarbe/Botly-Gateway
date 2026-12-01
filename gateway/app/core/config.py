@@ -100,10 +100,16 @@ class Settings(BaseSettings):
     # reveal a previously generated key from the Workspace. When unset, the
     # Gateway API key is used as backwards-compatible key material.
     instance_api_keys_encryption_key: str = ""
+    # Key rotation: the key being replaced. It is only used to read values
+    # still encrypted with it; on startup they are re-encrypted with the
+    # current key. Remove it once the startup log reports nothing pending.
+    instance_api_keys_previous_encryption_key: str = ""
     instance_webhooks_path: str = "/tmp/botly_instance_webhooks.json"
     # Optional dedicated material for encrypting outbound webhook secrets at
     # rest. The Gateway API key remains a backwards-compatible fallback.
     instance_webhooks_encryption_key: str = ""
+    # Same rotation contract as instance_api_keys_previous_encryption_key.
+    instance_webhooks_previous_encryption_key: str = ""
     connection_metadata_path: str = "/tmp/botly_connection_metadata.json"
     # Product-domain ownership registry. It is additive and intentionally
     # separate from provider/runtime persistence during the Instance migration.
