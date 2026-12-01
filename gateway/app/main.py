@@ -24,6 +24,7 @@ from app.services.connections import get_connection_service
 from app.services.connection_setups import get_connection_setup_service
 from app.services.connection_setup_cleanup import ConnectionSetupCleanupWorker
 from app.services.core_inbound_dispatcher import CoreInboundDeliveryWorker
+from app.services.instance_auth import reencrypt_instance_api_keys
 from app.services.instance_webhooks import protect_stored_webhook_secrets
 from app.services.restricted_instances import report as report_restricted_instances
 from app.services.users import bootstrap_initial_admin, bootstrap_meta_reviewer, ensure_meta_review_business
@@ -111,6 +112,13 @@ async def lifespan(app: FastAPI):
     logger.info("connection_domain_migration_complete", inserted=migrated_connections, storage_path=settings.connection_registry_path)
     expired_setups = _connection_setup_service.expire_active()
     logger.info("connection_setup_expiration_complete", expired=expired_setups)
+    try:
+        rekeyed_api_keys = reencrypt_instance_api_keys()
+        logger.info("instance_api_keys_reencryption_complete", **rekeyed_api_keys, storage_path=settings.instance_api_keys_path)
+    except (OSError, RuntimeError) as exc:
+        # Authentication compares hashes, so only "reveal" depends on this;
+        # it must not keep the Gateway from starting.
+        logger.error("instance_api_keys_reencryption_failed", error_type=type(exc).__name__)
     protected_webhooks = protect_stored_webhook_secrets()
     logger.info("instance_webhook_secret_protection_complete", migrated=protected_webhooks, storage_path=settings.instance_webhooks_path)
     logger.info("[BOOT][WEBHOOKS] instance webhook registry bootstrap", storage_path=settings.instance_webhooks_path)

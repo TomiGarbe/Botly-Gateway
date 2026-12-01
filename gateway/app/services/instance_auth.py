@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import secrets
 import threading
 import time
@@ -60,38 +61,103 @@ def _read_store_unlocked() -> dict[str, Any]:
 
 
 def _write_store_unlocked(store: dict[str, Any]) -> None:
+    """Replace the store atomically; the temporary file is private from birth."""
     path = _storage_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(store, ensure_ascii=True, indent=2), encoding="utf-8")
-    try:
-        path.chmod(0o600)
-    except OSError:
-        logger.debug("instance_auth_store_chmod_skipped", path=str(path))
+    temporary = path.with_suffix(f"{path.suffix}.tmp")
+    temporary.unlink(missing_ok=True)  # a leftover from a crash, never followed
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(store, ensure_ascii=True, indent=2))
+        handle.flush()
+        os.fsync(handle.fileno())
+    temporary.replace(path)
+
+
+def _key_materials() -> list[str]:
+    """Current key first, then keys only used to read pre-rotation values."""
+    settings = get_settings()
+    configured_key = str(getattr(settings, "instance_api_keys_encryption_key", "") or "").strip()
+    previous_key = str(getattr(settings, "instance_api_keys_previous_encryption_key", "") or "").strip()
+    fallback_key = str(getattr(settings, "gateway_api_key", "") or "").strip()
+    primary_key = configured_key or fallback_key
+    if not primary_key:
+        # The previous key must never become the one that encrypts.
+        return []
+    materials: list[str] = []
+    for item in (primary_key, previous_key, fallback_key):
+        if item and item not in materials:
+            materials.append(item)
+    return materials
+
+
+def _fernet(material: str) -> Fernet:
+    return Fernet(urlsafe_b64encode(hashlib.sha256(material.encode("utf-8")).digest()))
 
 
 def _cipher() -> Fernet:
     """Build the at-rest cipher without storing or logging key material."""
-    settings = get_settings()
-    configured_key = str(getattr(settings, "instance_api_keys_encryption_key", "") or "").strip()
-    fallback_key = str(getattr(settings, "gateway_api_key", "") or "").strip()
-    material = configured_key or fallback_key
-    if not material:
+    materials = _key_materials()
+    if not materials:
         raise RuntimeError("No hay clave configurada para cifrar las API keys de instancia")
-    return Fernet(urlsafe_b64encode(hashlib.sha256(material.encode("utf-8")).digest()))
+    return _fernet(materials[0])
 
 
 def _encrypt_token(token: str) -> str:
     return _cipher().encrypt(token.encode("utf-8")).decode("ascii")
 
 
+def _decrypt_with_index(ciphertext: str) -> tuple[str, int] | None:
+    """Plaintext and the index of the key that opened it, or None."""
+    for index, material in enumerate(_key_materials()):
+        try:
+            return _fernet(material).decrypt(ciphertext.encode("ascii")).decode("utf-8"), index
+        except (InvalidToken, UnicodeDecodeError, ValueError):
+            continue
+    return None
+
+
 def _decrypt_token(ciphertext: object) -> str | None:
     if not isinstance(ciphertext, str) or not ciphertext:
         return None
-    try:
-        return _cipher().decrypt(ciphertext.encode("ascii")).decode("utf-8")
-    except (InvalidToken, UnicodeDecodeError) as exc:
-        logger.warning("instance_api_key_decryption_failed", error=str(exc))
+    opened = _decrypt_with_index(ciphertext)
+    if opened is None:
+        logger.warning("instance_api_key_decryption_failed")
         return None
+    return opened[0]
+
+
+def reencrypt_instance_api_keys() -> dict[str, int]:
+    """Re-encrypt with the current key every stored API key an older key opens.
+
+    Only the reveal copy changes: authentication compares hashes, so it keeps
+    working whatever happens here. Unreadable records are kept as they are and
+    counted; values are never logged.
+    """
+    migrated = 0
+    unreadable = 0
+    with _LOCK:
+        store = _read_store_unlocked()
+        for record in store["instances"].values():
+            if not isinstance(record, dict):
+                continue
+            ciphertext = record.get("apiKeyCiphertext")
+            if not isinstance(ciphertext, str) or not ciphertext:
+                continue
+            opened = _decrypt_with_index(ciphertext)
+            if opened is None:
+                unreadable += 1
+                continue
+            plaintext, index = opened
+            if index == 0:
+                continue
+            record["apiKeyCiphertext"] = _encrypt_token(plaintext)
+            migrated += 1
+        if migrated:
+            _write_store_unlocked(store)
+    if unreadable:
+        logger.error("instance_api_keys_unreadable", records=unreadable)
+    return {"migrated": migrated, "unreadable": unreadable}
 
 
 def _new_token() -> str:
