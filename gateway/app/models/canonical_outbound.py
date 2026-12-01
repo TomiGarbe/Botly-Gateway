@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, model_validator
 
 ProviderCode = Literal["evolution", "meta"]
 ChannelType = Literal["whatsapp", "instagram"]
-MessageKind = Literal["text", "image", "video", "audio", "document", "sticker", "reaction", "location", "contact", "unknown"]
+MessageKind = Literal["text", "image", "video", "audio", "document", "sticker", "reaction", "location", "contact", "template", "unknown"]
 
 
 class _CanonicalModel(BaseModel):
@@ -75,6 +75,30 @@ class CanonicalContactCard(_CanonicalModel):
     organization: StrictStr | None = Field(default=None, max_length=255)
 
 
+class CanonicalTemplateButton(_CanonicalModel):
+    """Payload returned by Meta when the contact taps the quick-reply button at ``index``."""
+    index: int = Field(ge=0, le=9)
+    payload: StrictStr = Field(min_length=1, max_length=256)
+
+
+class CanonicalTemplate(_CanonicalModel):
+    """An approved WhatsApp (Meta) template: whatsapp-templates-v1."""
+    name: StrictStr = Field(min_length=1, max_length=512, pattern=r"^[a-z0-9_]+$")
+    language: StrictStr = Field(min_length=2, max_length=16, pattern=r"^[a-z]{2,3}(_[A-Z]{2})?$")
+    # Body variables in order: {{1}}, {{2}}...
+    parameters: list[StrictStr] = Field(default_factory=list, max_length=20)
+    buttons: list[CanonicalTemplateButton] = Field(default_factory=list, max_length=10)
+
+    @model_validator(mode="after")
+    def _valid_values(self) -> "CanonicalTemplate":
+        if any(not value.strip() or len(value) > 1024 for value in self.parameters):
+            raise ValueError("template parameters must be 1-1024 characters")
+        indexes = [button.index for button in self.buttons]
+        if len(indexes) != len(set(indexes)):
+            raise ValueError("template button indexes must be unique")
+        return self
+
+
 class CanonicalOutboundPayload(_CanonicalModel):
     kind: MessageKind
     content: StrictStr | None = None
@@ -83,9 +107,16 @@ class CanonicalOutboundPayload(_CanonicalModel):
     reaction: CanonicalReaction | None = None
     location: CanonicalLocation | None = None
     contacts: list[CanonicalContactCard] = Field(default_factory=list, max_length=5)
+    template: CanonicalTemplate | None = None
 
     @model_validator(mode="after")
     def _requires_content_for_text(self) -> "CanonicalOutboundPayload":
+        if (self.kind == "template") != (self.template is not None):
+            raise ValueError("message.template is required for template messages, and only for them")
+        if self.kind == "template" and (
+            self.content or self.attachments or self.reply_to or self.reaction or self.location or self.contacts
+        ):
+            raise ValueError("A template message carries only message.template")
         if self.kind == "text" and not (self.content or "").strip():
             raise ValueError("message.content is required for text messages")
         if (self.kind == "reaction") != (self.reaction is not None):

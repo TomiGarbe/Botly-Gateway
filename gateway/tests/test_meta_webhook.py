@@ -202,7 +202,7 @@ def test_meta_webhook_accepts_signed_message_status_and_error(monkeypatch, tmp_p
     response = TestClient(app).post("/webhooks/meta", content=body, headers={"X-Hub-Signature-256": signature})
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "messages": 1, "statuses": 1, "changes": 1, "errors": 1, "unmapped": 0, "echoes": 0, "history": 0}
+    assert response.json() == {"status": "ok", "messages": 1, "statuses": 1, "changes": 1, "errors": 1, "unmapped": 0, "echoes": 0, "history": 0, "templates": 0}
     assert TestClient(app).post("/webhooks/meta", content=body, headers={"X-Hub-Signature-256": "sha256=bad"}).status_code == 401
 
 

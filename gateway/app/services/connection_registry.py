@@ -218,6 +218,15 @@ class ConnectionRegistry:
                     return deepcopy(record)
             return None
 
+    def setup_records(self) -> list[dict[str, Any]]:
+        with _LOCK:
+            return [deepcopy(item) for item in self._read_unlocked()["setups"].values() if isinstance(item, dict)]
+
+    def is_deleted_legacy_name(self, legacy_name: str) -> bool:
+        """True when a connection with this runtime name was deleted from the registry."""
+        with _LOCK:
+            return legacy_name in self._read_unlocked()["deleted_legacy_names"]
+
     def connection_record(self, legacy_name: str) -> dict[str, Any] | None:
         with _LOCK:
             item = self._read_unlocked()["connections"].get(legacy_name)

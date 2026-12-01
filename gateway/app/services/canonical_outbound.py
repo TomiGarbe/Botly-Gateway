@@ -24,6 +24,7 @@ from app.services.connections import (
     UnsupportedConnectionProviderError,
     get_connection_service,
 )
+from app.services.whatsapp_templates import provider_error_fields, translate_send_error
 from app.services.outbound_provider_attempts import (
     OutboundProviderAttemptStore,
     execute_outbound_attempt,
@@ -47,10 +48,15 @@ def _provider_matches(*, connection_provider: str, channel_type: str, core_provi
 
 
 class CanonicalOutboundError(Exception):
-    def __init__(self, message: str, *, status_code: int, code: str) -> None:
+    def __init__(self, message: str, *, status_code: int, code: str, provider: dict[str, Any] | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
+        # Meta's error identifiers (providerErrorCode...), whatsapp-templates-v1 section 1.
+        self.provider = provider or {}
+
+    def detail(self) -> dict[str, Any]:
+        return {"code": self.code, "message": str(self), **self.provider}
 
 
 @dataclass(frozen=True)
@@ -59,6 +65,28 @@ class ResolvedOutboundConnection:
     runtime_name: str
     provider: str
     channel_type: str
+
+
+def resolve_channel_record(registry: ConnectionRegistry, *, channel_id: str, authenticated_instance: str | None) -> dict[str, Any]:
+    """The Gateway connection of a Core channel: by the instance credential, or by a unique binding."""
+    scoped_instance = str(authenticated_instance or "").strip()
+    if scoped_instance:
+        record = registry.connection_record(scoped_instance)
+        if record is None:
+            raise CanonicalOutboundError("Authenticated Gateway connection was not found.", status_code=404, code="connection_not_found")
+        binding = record.get("core_channel") if isinstance(record.get("core_channel"), dict) else {}
+        bound_channel_id = str(binding.get("channelId") or "").strip()
+        if bound_channel_id and bound_channel_id != channel_id:
+            raise CanonicalOutboundError("Canonical channel does not match the authenticated connection.", status_code=409, code="channel_connection_mismatch")
+        return record
+    matches = [
+        record for record in registry.connection_records()
+        if isinstance(record.get("core_channel"), dict)
+        and str(record["core_channel"].get("channelId") or "") == channel_id
+    ]
+    if len(matches) != 1:
+        raise CanonicalOutboundError("Canonical channel is not uniquely bound to a Gateway connection.", status_code=409, code="channel_binding_missing")
+    return matches[0]
 
 
 class CanonicalOutboundService:
@@ -78,25 +106,7 @@ class CanonicalOutboundService:
         self._attempt_store = attempt_store
 
     def resolve_connection(self, *, message: CanonicalOutboundMessage, authenticated_instance: str | None) -> ResolvedOutboundConnection:
-        scoped_instance = str(authenticated_instance or "").strip()
-        if scoped_instance:
-            record = self._registry.connection_record(scoped_instance)
-            if record is None:
-                raise CanonicalOutboundError("Authenticated Gateway connection was not found.", status_code=404, code="connection_not_found")
-            binding = record.get("core_channel") if isinstance(record.get("core_channel"), dict) else {}
-            bound_channel_id = str(binding.get("channelId") or "").strip()
-            if bound_channel_id and bound_channel_id != str(message.channel.id):
-                raise CanonicalOutboundError("Canonical channel does not match the authenticated connection.", status_code=409, code="channel_connection_mismatch")
-        else:
-            matches = [
-                record for record in self._registry.connection_records()
-                if isinstance(record.get("core_channel"), dict)
-                and str(record["core_channel"].get("channelId") or "") == str(message.channel.id)
-            ]
-            if len(matches) != 1:
-                raise CanonicalOutboundError("Canonical channel is not uniquely bound to a Gateway connection.", status_code=409, code="channel_binding_missing")
-            record = matches[0]
-
+        record = resolve_channel_record(self._registry, channel_id=str(message.channel.id), authenticated_instance=authenticated_instance)
         provider = str(record.get("provider_id") or "").strip().lower()
         channel_type = str(record.get("channel_id") or "").strip().lower()
         runtime_name = str(record.get("legacy_name") or "").strip()
@@ -151,6 +161,8 @@ class CanonicalOutboundService:
         if not is_group and connection.channel_type == "whatsapp" and "@g.us" in message.recipient.external_id.lower():
             raise CanonicalOutboundError("Group destination requires explicit canonical-v2 group recipient.", status_code=422, code="group_contract_required")
         transport = (connection.provider, connection.channel_type)
+        if message.message.kind == "template" and (is_v2 or transport != _META_WHATSAPP):
+            raise CanonicalOutboundError("WhatsApp templates exist only on Meta (official API) WhatsApp channels.", status_code=422, code="provider_not_supported")
         sender = self._sender_for(transport=transport, connection=connection, message=message)
         recipient = message.recipient.external_id if is_v2 else _recipient_for_transport(transport, message.recipient.external_id)
         if restricted:
@@ -191,7 +203,7 @@ class CanonicalOutboundService:
             provider=connection.provider,
             message_type=message.message.kind,
             recipient=recipient,
-            text=message.message.content,
+            text=f"template:{message.message.template.name}" if message.message.template else message.message.content,
             correlation_id=correlation_id,
             request_id=message.trace.request_id,
             provider_operation=_PROVIDER_OPERATIONS.get(message.message.kind, "canonical.outbound.sendMedia"),
@@ -224,7 +236,11 @@ class CanonicalOutboundService:
             raise
         except MetaPlatformError as exc:
             self._log_dispatch_failed(connection=connection, message=message, correlation_id=correlation_id, status_code=exc.status_code)
-            raise CanonicalOutboundError("Provider rejected canonical outbound delivery.", status_code=exc.status_code, code="provider_delivery_failed") from exc
+            provider_fields = provider_error_fields(exc) if transport == _META_WHATSAPP else {}
+            translated = translate_send_error(exc) if transport == _META_WHATSAPP else None
+            status_code, code = translated or (exc.status_code, "provider_delivery_failed")
+            raise CanonicalOutboundError("Provider rejected canonical outbound delivery.", status_code=status_code, code=code,
+                                         provider=provider_fields) from exc
         except (ConnectionNotFoundError, UnsupportedConnectionProviderError, ValueError, RuntimeError) as exc:
             if transport == _META_INSTAGRAM:
                 self._log_dispatch_failed(connection=connection, message=message, correlation_id=correlation_id, status_code=422)
@@ -343,6 +359,9 @@ class CanonicalOutboundService:
         payload = message.message
         runtime = connection.runtime_name
         context_id = payload.reply_to.provider_message_id if payload.reply_to else None
+        if payload.kind == "template":
+            assert payload.template is not None
+            return await provider.send_template(instance_name=runtime, number=number, template=_meta_template(payload.template))
         if payload.kind == "text":
             if context_id:
                 return await provider.send_text(instance_name=runtime, number=number, text=payload.content or "", context_message_id=context_id)
@@ -504,6 +523,7 @@ _MEDIA_KINDS = frozenset({"image", "video", "audio", "document", "sticker"})
 _STRUCTURED_KINDS = frozenset({"reaction", "location", "contact"})
 _PROVIDER_OPERATIONS = {
     "text": "canonical.outbound.sendText",
+    "template": "canonical.outbound.sendTemplate",
     "reaction": "canonical.outbound.sendReaction",
     "location": "canonical.outbound.sendLocation",
     "contact": "canonical.outbound.sendContact",
@@ -551,9 +571,25 @@ def _evolution_quoted(message: CanonicalOutboundMessage, *, number: str, is_grou
     return {"key": key, "message": {"conversation": ref.text or ""}}
 
 
+def _meta_template(template: Any) -> dict[str, Any]:
+    """Cloud API ``template`` object: body parameters in order, quick-reply payloads by index."""
+    components: list[dict[str, Any]] = []
+    if template.parameters:
+        components.append({"type": "body", "parameters": [{"type": "text", "text": value} for value in template.parameters]})
+    for button in sorted(template.buttons, key=lambda item: item.index):
+        components.append({"type": "button", "sub_type": "quick_reply", "index": str(button.index),
+                           "parameters": [{"type": "payload", "payload": button.payload}]})
+    result: dict[str, Any] = {"name": template.name, "language": {"code": template.language}}
+    if components:
+        result["components"] = components
+    return result
+
+
 def _validate_whatsapp_message(message: CanonicalOutboundMessage) -> Any | None:
     kind = message.message.kind
     attachment = message.message.attachments[0] if message.message.attachments else None
+    if kind == "template":
+        return None
     if kind == "text" or kind in _STRUCTURED_KINDS:
         if kind in _STRUCTURED_KINDS and attachment is not None:
             raise CanonicalOutboundError("This message kind carries no attachment.", status_code=422, code="message_kind_unsupported")

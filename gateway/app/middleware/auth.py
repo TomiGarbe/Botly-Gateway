@@ -16,6 +16,8 @@ from app.services.restricted_instances import ALLOWED_KEY_PATH, instance_for_key
 _PUBLIC_PATHS = {"/health", "/webhooks/evolution", "/webhooks/meta", "/auth/config", "/auth/google", "/auth/login", "/connections/meta/instagram/callback"}
 _COOKIE = "botly_gateway_session"
 _OWN_MEDIA_PATH = re.compile(r"^/instances/([^/]+)/media/[^/]+$")
+# Core manages a Meta channel's WhatsApp templates with that channel's key (whatsapp-templates-v1).
+_CHANNEL_TEMPLATES_PATH = re.compile(r"^/v2/channels/[^/]+/templates(/[^/]+)?$")
 
 
 def _gateway_api_key(request: Request) -> str:
@@ -68,6 +70,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             or request.url.path in {"/v1/outbound/messages", "/v2/outbound/messages", "/v2/group-transport/automatic", "/v2/history/messages"}
             # Core downloads inbound media with the channel key: only that instance's media.
             or (media is not None and media.group(1) == instance_auth["instance"])
+            or _CHANNEL_TEMPLATES_PATH.match(request.url.path) is not None
         ):
             request.state.auth_method = "instance_api_key"
             request.state.auth_instance = instance_auth["instance"]

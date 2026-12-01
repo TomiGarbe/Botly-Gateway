@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 from app.core.config import get_settings
@@ -18,6 +18,7 @@ from app.services.meta.state_store import MetaOnboardingStore
 from app.services.meta.subscriptions import MetaSubscriptionManager
 from app.services.meta.verification import MetaVerificationService
 from app.services.normalization import save_pipeline_event
+from app.services.waba_ownership import WabaAlreadyLinkedError
 
 logger = get_logger(__name__)
 
@@ -61,6 +62,7 @@ class MetaOnboardingOrchestrator:
         business_account_id: str,
         session_info: dict[str, Any] | None = None,
         registration_pin: str | None = None,
+        before_persist: Callable[[str], None] | None = None,
     ) -> MetaOnboardingResult:
         onboarding_type = self._onboarding_type(session_info)
         record = self._store.start(instance_name, onboarding_type)
@@ -142,6 +144,8 @@ class MetaOnboardingOrchestrator:
             if not record.completed(MetaOnboardingState.PHONE_REGISTERED):
                 effective_pin = None
                 if onboarding_type != OnboardingType.COEXISTENCE:
+                    if before_persist is not None:
+                        before_persist(credentials.business_account_id)
                     # Store token and the generated 2FA PIN before the first
                     # Graph call. If Meta times out after accepting the request,
                     # a resumed onboarding uses the same PIN rather than silently
@@ -192,6 +196,8 @@ class MetaOnboardingOrchestrator:
 
             # Siempre se persiste: una reautorización sobre un onboarding READY
             # trae un token nuevo y no debe quedar descartada por el checkpoint.
+            if before_persist is not None:
+                before_persist(credentials.business_account_id)
             self._credentials_store.upsert_official_credentials(
                 instance_name=instance_name,
                 access_token=credentials.access_token,
@@ -227,6 +233,10 @@ class MetaOnboardingOrchestrator:
             logger.error(code_value, instance=instance_name, error=str(exc))
             logger.warning("meta_onboarding_failed", instance=instance_name, code=code_value, error=str(exc))
             save_pipeline_event(stage="onboarding", status="failed", instance=instance_name, event="ONBOARDING_ERROR", component="Meta", details={"error": str(exc), "code": code_value, "action": "Revisa la etapa indicada y vuelve a intentar."})
+            raise
+        except WabaAlreadyLinkedError as exc:
+            # Another client linked this WABA while the onboarding ran: nothing was persisted.
+            self._store.fail(record, code=exc.code, message=str(exc))
             raise
         except Exception as exc:
             self._store.fail(record, code="meta_onboarding_failed", message=str(exc))
