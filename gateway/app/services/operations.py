@@ -158,11 +158,17 @@ def _claim_next(worker_id: str) -> dict[str, Any] | None:
     now = _now()
     with _LOCK:
         store = _read_unlocked()
-        store.setdefault("workers", {})[worker_id] = {"lastHeartbeat": now, "concurrency": max(1, _as_int(getattr(get_settings(), "operations_target_concurrency", 8), 8))}
+        workers = store.setdefault("workers", {})
+        previous = workers.get(worker_id) if isinstance(workers.get(worker_id), dict) else {}
+        # Sin job, el heartbeat se escribe cada 30 s (worker_summary lo da offline a los 90 s):
+        # no hace falta reescribir el archivo en cada tick de un worker ocioso.
+        heartbeat_due = now - _as_int(previous.get("lastHeartbeat")) >= 30_000
         job = next((item for item in sorted(store["jobs"], key=lambda value: _as_int(value.get("createdAt"))) if item.get("status") == "pending" or (item.get("status") == "running" and _as_int(item.get("leaseExpiresAt")) < now)), None)
         if job:
             job.update({"status": "running", "startedAt": job.get("startedAt") or now, "updatedAt": now, "workerId": worker_id, "leaseExpiresAt": now + 120_000})
-        _write_unlocked(store)
+        if job or heartbeat_due:
+            workers[worker_id] = {"lastHeartbeat": now, "concurrency": max(1, _as_int(getattr(get_settings(), "operations_target_concurrency", 8), 8))}
+            _write_unlocked(store)
         return dict(job) if job else None
 
 
@@ -248,11 +254,24 @@ async def _run_job(job: dict[str, Any], *, instances: list[dict[str, Any]]) -> N
 async def run_next_job(*, worker_id: str, instance_supplier: Callable[[], Awaitable[list[dict[str, Any]]]]) -> dict[str, Any] | None:
     # Las instancias se piden sólo si hay un job: sin trabajo no se consulta al proveedor
     # (una celda sin Evolution no genera un error por segundo). Si la consulta falla, el
-    # job queda tomado y se reintenta cuando vence su lease, igual que si el worker cayera.
+    # job vuelve a pendiente para el próximo tick, como antes de este cambio.
     job = _claim_next(worker_id)
     if not job: return None
-    await _run_job(job, instances=await instance_supplier())
+    try:
+        instances = await instance_supplier()
+    except Exception:
+        _release_claim(job["id"], worker_id)
+        raise
+    await _run_job(job, instances=instances)
     return get_job(job["id"])
+
+
+def _release_claim(job_id: str, worker_id: str) -> None:
+    with _LOCK:
+        store = _read_unlocked(); job = next((item for item in store["jobs"] if item.get("id") == job_id), None)
+        if not job or job.get("status") != "running" or job.get("workerId") != worker_id: return
+        job.update({"status": "pending", "workerId": None, "leaseExpiresAt": None, "updatedAt": _now()})
+        _write_unlocked(store)
 
 
 class OperationWorker:
