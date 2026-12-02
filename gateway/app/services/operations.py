@@ -245,10 +245,13 @@ async def _run_job(job: dict[str, Any], *, instances: list[dict[str, Any]]) -> N
         _write_unlocked(store)
 
 
-async def run_next_job(*, worker_id: str, instances: list[dict[str, Any]]) -> dict[str, Any] | None:
+async def run_next_job(*, worker_id: str, instance_supplier: Callable[[], Awaitable[list[dict[str, Any]]]]) -> dict[str, Any] | None:
+    # Las instancias se piden sólo si hay un job: sin trabajo no se consulta al proveedor
+    # (una celda sin Evolution no genera un error por segundo). Si la consulta falla, el
+    # job queda tomado y se reintenta cuando vence su lease, igual que si el worker cayera.
     job = _claim_next(worker_id)
     if not job: return None
-    await _run_job(job, instances=instances)
+    await _run_job(job, instances=await instance_supplier())
     return get_job(job["id"])
 
 
@@ -259,7 +262,7 @@ class OperationWorker:
     async def _loop(self) -> None:
         while not self._stopping:
             try:
-                job = await run_next_job(worker_id=self.worker_id, instances=await self._instance_supplier())
+                job = await run_next_job(worker_id=self.worker_id, instance_supplier=self._instance_supplier)
                 await asyncio.sleep(0.2 if job else 1)
             except Exception as exc:
                 logger.warning("operation_worker_tick_failed", error=str(exc)); await asyncio.sleep(1)

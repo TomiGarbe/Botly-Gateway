@@ -352,11 +352,14 @@ async def execute_automation(automation_id: str, *, instances: Iterable[dict[str
     return _public(execution)
 
 
-async def run_due_automations(*, instances: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    now = _now(); executed = []
+async def run_due_automations(*, instance_supplier: Callable[[], Awaitable[list[dict[str, Any]]]]) -> list[dict[str, Any]]:
+    # Las instancias se piden una vez y sólo si hay una automatización vencida.
+    now = _now(); executed = []; instances: list[dict[str, Any]] | None = None
     for automation in list_automations(status="active"):
         if automation.get("trigger", {}).get("type") in EVENT_TRIGGERS | {"manual"}: continue
         if _as_int(automation.get("nextExecutionAt")) <= now:
+            if instances is None:
+                instances = await instance_supplier()
             result = await execute_automation(automation["id"], instances=instances, trigger="scheduler")
             if result: executed.append(result)
     return executed
@@ -397,7 +400,7 @@ class AutomationScheduler:
     async def _loop(self) -> None:
         while not self._stopping:
             try:
-                await run_due_automations(instances=await self._instance_supplier())
+                await run_due_automations(instance_supplier=self._instance_supplier)
             except Exception as exc:
                 logger.warning("automation_scheduler_tick_failed", error=str(exc))
             await asyncio.sleep(60)
