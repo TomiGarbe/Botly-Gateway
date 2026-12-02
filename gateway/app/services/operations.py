@@ -158,11 +158,19 @@ def _claim_next(worker_id: str) -> dict[str, Any] | None:
     now = _now()
     with _LOCK:
         store = _read_unlocked()
-        store.setdefault("workers", {})[worker_id] = {"lastHeartbeat": now, "concurrency": max(1, _as_int(getattr(get_settings(), "operations_target_concurrency", 8), 8))}
+        workers = store.setdefault("workers", {})
+        previous = workers.get(worker_id) if isinstance(workers.get(worker_id), dict) else {}
+        # Sin job, el heartbeat se escribe cada 30 s (worker_summary lo da offline a los 90 s):
+        # no hace falta reescribir el archivo en cada tick de un worker ocioso.
+        # Con el reloj hacia atrás la diferencia queda negativa: también se reescribe.
+        elapsed = now - _as_int(previous.get("lastHeartbeat"))
+        heartbeat_due = elapsed >= 30_000 or elapsed < 0
         job = next((item for item in sorted(store["jobs"], key=lambda value: _as_int(value.get("createdAt"))) if item.get("status") == "pending" or (item.get("status") == "running" and _as_int(item.get("leaseExpiresAt")) < now)), None)
         if job:
             job.update({"status": "running", "startedAt": job.get("startedAt") or now, "updatedAt": now, "workerId": worker_id, "leaseExpiresAt": now + 120_000})
-        _write_unlocked(store)
+        if job or heartbeat_due:
+            workers[worker_id] = {"lastHeartbeat": now, "concurrency": max(1, _as_int(getattr(get_settings(), "operations_target_concurrency", 8), 8))}
+            _write_unlocked(store)
         return dict(job) if job else None
 
 
@@ -245,11 +253,42 @@ async def _run_job(job: dict[str, Any], *, instances: list[dict[str, Any]]) -> N
         _write_unlocked(store)
 
 
-async def run_next_job(*, worker_id: str, instances: list[dict[str, Any]]) -> dict[str, Any] | None:
+async def run_next_job(*, worker_id: str, instance_supplier: Callable[[], Awaitable[list[dict[str, Any]]]]) -> dict[str, Any] | None:
+    # Las instancias se piden sólo si hay un job: sin trabajo no se consulta al proveedor
+    # (una celda sin Evolution no genera un error por segundo). Si la consulta falla, el
+    # job vuelve a pendiente para el próximo tick, como antes de este cambio.
     job = _claim_next(worker_id)
     if not job: return None
+    # BaseException: si stop() cancela el worker mientras espera, el job tampoco queda en
+    # running con un lease de un worker que ya no existe.
+    try:
+        instances = await instance_supplier()
+    except BaseException:
+        _release_claim(job["id"], worker_id)
+        raise
     await _run_job(job, instances=instances)
     return get_job(job["id"])
+
+
+def _release_claim(job_id: str, worker_id: str) -> None:
+    with _LOCK:
+        store = _read_unlocked(); job = next((item for item in store["jobs"] if item.get("id") == job_id), None)
+        if not job or job.get("status") != "running" or job.get("workerId") != worker_id: return
+        now = _now()
+        if job.get("cancelRequested"):
+            # Lo cancelaron mientras se esperaban las instancias: no vuelve a la cola.
+            job.update({"status": "cancelled", "workerId": None, "leaseExpiresAt": None, "completedAt": now, "updatedAt": now})
+        else:
+            # No llegó a correr ningún target: tampoco cuenta como iniciado.
+            job.update({"status": "pending", "workerId": None, "leaseExpiresAt": None, "updatedAt": now})
+            if not job.get("results"):
+                job["startedAt"] = None
+        _write_unlocked(store)
+
+
+def _failure_backoff(failures: int) -> float:
+    """1, 2, 4, 8, 16 y después 30 s entre ticks fallidos seguidos."""
+    return float(min(2 ** max(0, failures - 1), 30))
 
 
 class OperationWorker:
@@ -257,12 +296,17 @@ class OperationWorker:
         self._instance_supplier = instance_supplier; self._task: asyncio.Task | None = None; self._stopping = False
         self.worker_id = f"gateway-{uuid.uuid4().hex[:8]}"
     async def _loop(self) -> None:
+        failures = 0
         while not self._stopping:
             try:
-                job = await run_next_job(worker_id=self.worker_id, instances=await self._instance_supplier())
+                job = await run_next_job(worker_id=self.worker_id, instance_supplier=self._instance_supplier)
+                failures = 0
                 await asyncio.sleep(0.2 if job else 1)
             except Exception as exc:
-                logger.warning("operation_worker_tick_failed", error=str(exc)); await asyncio.sleep(1)
+                # Con el proveedor caído y un job pendiente, no reclamarlo y liberarlo cada segundo.
+                failures += 1
+                logger.warning("operation_worker_tick_failed", error=str(exc), failures=failures)
+                await asyncio.sleep(_failure_backoff(failures))
     def start(self) -> None:
         if self._task is None and bool(getattr(get_settings(), "operations_worker_enabled", True)):
             self._task = asyncio.create_task(self._loop(), name="operations-worker")
