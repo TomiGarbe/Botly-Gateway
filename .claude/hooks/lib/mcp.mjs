@@ -41,7 +41,16 @@ const TABLE = {
   ccd_connectors: { '*': 'allow' },
   ccd_view: { '*': 'allow' }, ccd_window: { '*': 'allow' }, ccd_sidebar: { '*': 'allow' }, ccd_turn: { '*': 'allow' },
   'scheduled-tasks': { '*': 'allow' },
-  'claude-artifacts': { '*': 'verb' },
+  // 2026-12-03 (owner): lecturas de la base del tablero sin diálogo; db_write y db_str_replace siguen por verbo (ask).
+  // Escrituras: sólo en el tablero de la Torre y sin tocar los campos de la respuesta del owner (board).
+  'claude-artifacts': {
+    db_get: 'allow', db_list: 'allow', db_query: 'allow', db_whoami: 'allow',
+    db_rules_get: 'allow', db_usage: 'allow', db_profiles: 'allow',
+    db_write: 'board', db_str_replace: 'board', '*': 'verb',
+  },
+  // Torre (fase 3): estado es sólo lectura; notify avisa al Despachador que una tarea quedó lista.
+  // respaldo lo usa el tablero, no las sesiones: si una sesión lo llama, se confirma.
+  'botly-torre': { estado: 'allow', notify: 'allow', '*': 'verb' },
   'claude-in-chrome': { '*': 'allow' },
   Claude_Browser: { '*': 'allow' },
   // AG-20: lectura sin diálogo; toda escritura pide confirmación (run_workflow/rerun disparan el deploy
@@ -49,6 +58,153 @@ const TABLE = {
   github: { '*': 'verb' },
   context7: { '*': 'allow' }, 'mcp-registry': { '*': 'allow' }, 'sequential-thinking': { '*': 'allow' }, visualize: { '*': 'allow' },
 };
+
+// Tablero de la Torre (2026-12-03, owner): sus escrituras no piden permiso dentro de una lista
+// blanca. El OK del owner en una tarjeta vale como su OK en el chat, así que nada sin diálogo puede
+// tocar su respuesta ni cambiar qué aprueba una tarjeta existente.
+// - slug: igualdad exacta (uuid o su URL de claude.ai).
+// - path: exactamente <coleccion>/<id>, con caracteres seguros.
+// - decisiones: crear (sin ifVersion; el servidor rechaza un op sin ifVersion sobre un doc que
+//   existe) sin campos de respuesta; actualizar (merge/update con ifVersion) sólo claves planas de
+//   DECISION_UPDATE_KEYS. Nunca set con ifVersion ni delete.
+// - cola: sólo merge/update con ifVersion de claves de COLA_UPDATE_KEYS (marcar el estado).
+// - otras colecciones (sesiones, roadmaps, integracion...): cualquier op, sin campos de respuesta.
+// Modelo nuevo (2026-12-05, fase 3 del plan de la Torre, repo torre docs/MODELO.md):
+// - tareas: crear (set/merge sin ifVersion) con claves de TAREA_KEYS y sin ok; actualizar
+//   (merge/update con ifVersion) claves de TAREA_KEYS. ok: null (invalidar) pasa; un ok con
+//   contenido se confirma (así el OK de chat lo ve el owner). Cambiar aprueba o sha sin ok: null en la
+//   misma op, poner teToca en null (lo resuelve el owner desde el tablero), set sobre una tarea
+//   existente y delete se confirman.
+// - recursos: sólo merge/update con ifVersion de tarea, sesion y desde (tomar y soltar el candado).
+// - bitacora: sólo se agrega (set/merge sin ifVersion, claves de BITACORA_KEYS).
+// - Después del corte (CORTE_HECHO): integracion, lotes, roadmaps, bandeja y permisos, en sólo lectura.
+export const TORRE_BOARD_SLUG = 'd50374a2-e5ba-4346-9f4d-1b40f43bc867';
+const BOARD_SLUGS = new Set([TORRE_BOARD_SLUG, `https://claude.ai/artifact/${TORRE_BOARD_SLUG}`]);
+const OWNER_ANSWER_FIELDS = new Set(['ok', 'aprobado', 'respondidaPor', 'respuesta']);
+// Comparación normalizada (minúsculas, sólo letras): atrapa OK, 'respondidaPor ', respondida_por...
+const OWNER_ANSWER_NORM = new Set([...OWNER_ANSWER_FIELDS].map((k) => k.toLowerCase().replace(/[^a-z]/g, '')));
+const normKey = (k) => String(k).toLowerCase().replace(/[^a-z]/g, '');
+const DECISION_UPDATE_KEYS = new Set(['estado', 'nota', 'prioridad', 'bloqueadaPor', 'bloque', 'sessionId', 'orden', 'fase', 'avisada', 'actualizadaAt',
+  'actualizada', 'progreso', 'progresoNota', 'teToca', 'sesion', 'reemplazadaPor']);
+// Claves al crear una tarjeta: el esquema que usa «Torre · Tablero y sesiones» (relevado de sus escrituras).
+const DECISION_CREATE_KEYS = new Set(['titulo', 'bloque', 'tipo', 'urgencia', 'estado', 'teToca', 'lote', 'sesion', 'sessionId', 'deDecision',
+  'creada', 'actualizada', 'opciones', 'contexto', 'aprueba', 'bloqueadaPor', 'sensible', 'nota', 'progreso', 'progresoNota']);
+const DECISION_INITIAL_ESTADO = 'pendiente';
+const COLA_UPDATE_KEYS = new Set(['estado', 'entregadaAt', 'recibidaAt', 'nota']);
+const TAREA_KEYS = new Set(['proyecto', 'bloque', 'fase', 'titulo', 'tipo', 'rol', 'estado', 'padre', 'orden', 'recursosLote', 'dependeDe',
+  'noAntesDe', 'ventana', 'recursos', 'teToca', 'pedido', 'aprueba', 'ok', 'reemplazadaPor', 'ficha', 'sesion', 'rama', 'sha', 'pr',
+  'migracion', 'entorno', 'comandos', 'vueltaAtras', 'nota', 'evidencia', 'creada', 'actualizada', 'por', 'migradoDe']);
+const RECURSO_UPDATE_KEYS = new Set(['tarea', 'sesion', 'desde']);
+const BITACORA_KEYS = new Set(['at', 'quien', 'tarea', 'que', 'via', 'cita', 'pedido', 'migradoDe']);
+const VIEJAS = new Set(['integracion', 'lotes', 'roadmaps', 'bandeja', 'permisos']);
+// Pasa a true en el corte (fase 3b), con el OK del owner: las colecciones viejas quedan en sólo lectura.
+export const CORTE_HECHO = false;
+const OPS = new Set(['set', 'merge', 'update', 'delete']);
+const SAFE_SEGMENT = /^[A-Za-z0-9_-]+$/;
+const SAFE_KEY = /^[A-Za-z0-9_]+$/;
+
+function boardPath(path) {
+  if (typeof path !== 'string') return null;
+  const parts = path.split('/');
+  if (parts.length !== 2 || !parts.every((p) => SAFE_SEGMENT.test(p))) return null;
+  return { coll: parts[0], id: parts[1] };
+}
+
+function touchesOwnerAnswer(value) {
+  if (!value || typeof value !== 'object') return false;
+  for (const [k, v] of Object.entries(value)) {
+    if (k.split('.').some((seg) => OWNER_ANSWER_NORM.has(normKey(seg)))) return true;
+    if (touchesOwnerAnswer(v)) return true;
+  }
+  return false;
+}
+
+function onlyKeys(data, allowed) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+  const keys = Object.keys(data);
+  return keys.length > 0 && keys.every((k) => SAFE_KEY.test(k) && allowed.has(k));
+}
+
+// Una op sobre tareas/<id>: devuelve el motivo para confirmar, o null si pasa sin diálogo.
+function tareaOp(op, creating) {
+  if (op.op === 'delete') return 'borra una tarea';
+  if (creating && op.op === 'update') return 'update sin ifVersion';
+  if (!creating && op.op === 'set') return 'reemplaza una tarea entera';
+  if (!onlyKeys(op.data, TAREA_KEYS)) return 'escribe una tarea con claves fuera del esquema';
+  const d = op.data;
+  if (d.ok !== undefined && d.ok !== null) return 'escribe un OK en una tarea';
+  const { ok, ...resto } = d;
+  if (touchesOwnerAnswer(resto)) return 'toca la respuesta del owner';
+  if (creating) return null;
+  if ((d.aprueba !== undefined || d.sha !== undefined) && d.ok !== null) return 'cambia aprueba o sha sin invalidar el OK (ok: null)';
+  if (d.teToca === null) return 'cierra lo que espera al owner (teToca: null)';
+  return null;
+}
+
+/** Decide db_write / db_str_replace de claude-artifacts. */
+export function classifyBoardWrite(tool, input = {}, { corte = CORTE_HECHO } = {}) {
+  const ask = (why) => ({ decision: 'ask', rule: 'D-2', msg: `claude-artifacts/${tool}: ${why}, requiere confirmación` });
+  if (!BOARD_SLUGS.has(input.slug)) return ask('escritura fuera del tablero de la Torre');
+  if (input.asLevel !== undefined) return ask('escritura con asLevel');
+
+  if (tool === 'db_str_replace') {
+    const p = boardPath(input.path);
+    if (!p) return ask('path no reconocido');
+    if (typeof input.field !== 'string' || !SAFE_KEY.test(input.field)) return ask('campo no reconocido');
+    if (p.coll === 'cola') return ask('edita la cola');
+    if (corte && VIEJAS.has(p.coll)) return ask('edita una colección vieja (sólo lectura después del corte)');
+    if (p.coll === 'recursos' || p.coll === 'bitacora') return ask(`edita ${p.coll} con texto suelto`);
+    if (p.coll === 'tareas') return TAREA_KEYS.has(input.field) && !['ok', 'aprueba', 'sha', 'teToca'].includes(input.field) ? { decision: 'allow' } : ask('edita un campo protegido de una tarea');
+    if (p.coll === 'decisiones') return DECISION_UPDATE_KEYS.has(input.field) ? { decision: 'allow' } : ask('edita un campo protegido de una tarjeta');
+    return OWNER_ANSWER_NORM.has(normKey(input.field)) ? ask('toca la respuesta del owner') : { decision: 'allow' };
+  }
+
+  const ops = Array.isArray(input.ops) ? input.ops : null;
+  if (!ops || ops.length === 0) return ask('escritura sin ops');
+  for (const op of ops) {
+    if (!op || typeof op !== 'object' || !OPS.has(op.op)) return ask('op no reconocido');
+    const p = boardPath(op.path);
+    if (!p) return ask('path no reconocido');
+    const creating = op.ifVersion === undefined;
+    if (p.coll === 'decisiones') {
+      if (op.op === 'delete') return ask('borra una tarjeta');
+      if (creating) {
+        if (op.op === 'update') return ask('update sin ifVersion');
+        if (!onlyKeys(op.data, DECISION_CREATE_KEYS)) return ask('crea una tarjeta con claves fuera del esquema');
+        if (touchesOwnerAnswer(op.data)) return ask('crea una tarjeta con respuesta del owner');
+        if (op.data.estado !== undefined && op.data.estado !== DECISION_INITIAL_ESTADO) return ask('crea una tarjeta con un estado que no es el inicial');
+        continue;
+      }
+      if (op.op === 'set') return ask('reemplaza una tarjeta entera');
+      if (!onlyKeys(op.data, DECISION_UPDATE_KEYS)) return ask('edita un campo protegido de una tarjeta');
+      if (touchesOwnerAnswer(op.data)) return ask('toca la respuesta del owner');
+      continue;
+    }
+    if (p.coll === 'cola') {
+      if (creating || op.op === 'set' || op.op === 'delete') return ask('crea, reemplaza o borra en la cola');
+      if (!onlyKeys(op.data, COLA_UPDATE_KEYS) || touchesOwnerAnswer(op.data)) return ask('edita un campo protegido de la cola');
+      continue;
+    }
+    if (corte && VIEJAS.has(p.coll)) return ask('escribe en una colección vieja (sólo lectura después del corte)');
+    if (p.coll === 'tareas') {
+      const why = tareaOp(op, creating);
+      if (why) return ask(why);
+      continue;
+    }
+    if (p.coll === 'recursos') {
+      if (creating || op.op === 'set' || op.op === 'delete') return ask('crea, reemplaza o borra un recurso');
+      if (!onlyKeys(op.data, RECURSO_UPDATE_KEYS)) return ask('edita un recurso fuera de tarea, sesion y desde');
+      continue;
+    }
+    if (p.coll === 'bitacora') {
+      if (!creating || op.op === 'update' || op.op === 'delete') return ask('modifica o borra la bitácora (sólo se agrega)');
+      if (!onlyKeys(op.data, BITACORA_KEYS) || touchesOwnerAnswer(op.data)) return ask('agrega a la bitácora con claves fuera del esquema');
+      continue;
+    }
+    if (touchesOwnerAnswer(op.data)) return ask('toca la respuesta del owner');
+  }
+  return { decision: 'allow' };
+}
 
 function splitName(toolName) {
   const m = /^mcp__(.+?)__(.+)$/.exec(toolName);
@@ -104,6 +260,7 @@ export function classifyMcp(toolName, input = {}) {
   if (table) {
     const pol = table[tool] ?? table['*'] ?? 'verb';
     if (pol === 'sql') return classifySql(input.sql);
+    if (pol === 'board') return classifyBoardWrite(tool, input);
     if (pol === 'shell') return { decision: 'shell', rule: 'D-2', msg: 'comando en la terminal del usuario: requiere confirmación', command: input.command };
     const d = pol === 'verb' ? (byVerb(tool) === 'deny' ? 'ask' : byVerb(tool)) : pol;
     if (d === 'allow') return { decision: 'allow' };
