@@ -1,20 +1,20 @@
 // Tablero de la Torre después del corte (fase 3b): las colecciones viejas quedan en sólo lectura.
-// CORTE_HECHO es false hasta el corte; acá se prueba el modo «corte» directamente.
+// CORTE_HECHO es true desde el corte; acá se prueban los dos modos directamente.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { classifyBoardWrite, CORTE_HECHO, TORRE_BOARD_SLUG } from '../lib/mcp.mjs';
 
 const w = (ops) => ({ slug: TORRE_BOARD_SLUG, ops });
 
-test('antes del corte, CORTE_HECHO es false', () => {
-  assert.equal(CORTE_HECHO, false);
+test('el corte está hecho: CORTE_HECHO es true', () => {
+  assert.equal(CORTE_HECHO, true);
 });
 
 test('después del corte, toda escritura a integracion, lotes, roadmaps, bandeja y permisos pide confirmación', () => {
   for (const c of ['integracion', 'lotes', 'roadmaps', 'bandeja', 'permisos']) {
     assert.equal(classifyBoardWrite('db_write', w([{ op: 'merge', path: `${c}/x`, data: { nota: 'n' } }]), { corte: true }).decision, 'ask', c);
     assert.equal(classifyBoardWrite('db_str_replace', { slug: TORRE_BOARD_SLUG, path: `${c}/x`, field: 'nota' }, { corte: true }).decision, 'ask', c);
-    assert.equal(classifyBoardWrite('db_write', w([{ op: 'merge', path: `${c}/x`, data: { nota: 'n' } }])).decision, 'allow', `${c} antes del corte`);
+    assert.equal(classifyBoardWrite('db_write', w([{ op: 'merge', path: `${c}/x`, data: { nota: 'n' } }]), { corte: false }).decision, 'allow', `${c} antes del corte`);
   }
 });
 

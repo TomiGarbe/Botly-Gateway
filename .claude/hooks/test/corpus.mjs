@@ -605,8 +605,8 @@ export const TOOLS = [
       [w([{ op: 'delete', path: 'bitacora/20261205-t1' }]), 'ask', 'D-2'],
       [w([{ op: 'set', path: 'bitacora/x', data: { at: 'x', ok: { aprobado: true } } }]), 'ask', 'D-2'],
       [r('bitacora/x', 'cita'), 'ask', 'D-2'],
-      // Antes del corte, las colecciones viejas siguen como hoy
-      [w([{ op: 'merge', path: 'integracion/x', data: { estado: 'listo' } }]), 'allow'],
+      // Desde el corte, las colecciones viejas son de sólo lectura
+      [w([{ op: 'merge', path: 'integracion/x', data: { estado: 'listo' } }]), 'ask', 'D-2'],
     ];
   })(),
   // botly-torre: estado y notify sin diálogo; respaldo (del tablero) se confirma
