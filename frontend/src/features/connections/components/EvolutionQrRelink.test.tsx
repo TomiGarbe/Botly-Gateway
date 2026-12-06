@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({ getConnectionQr: vi.fn(), getConnectionStatusSummary: vi.fn(), describeProviderSession: vi.fn(() => null) }))
@@ -16,7 +16,7 @@ describe('EvolutionQrRelink', () => {
     const onLinked = vi.fn()
     render(<EvolutionQrRelink connectionId="c1" onClose={vi.fn()} onLinked={onLinked} />)
     expect(await screen.findByText('Sesión vinculada')).toBeTruthy()
-    expect(onLinked).toHaveBeenCalled()
+    await waitFor(() => expect(onLinked).toHaveBeenCalled())
   })
 
   it('shows the reason instead of spinning when no QR can be generated', async () => {
