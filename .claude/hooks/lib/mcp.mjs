@@ -97,8 +97,8 @@ const TAREA_KEYS = new Set(['proyecto', 'bloque', 'fase', 'titulo', 'tipo', 'rol
 const RECURSO_UPDATE_KEYS = new Set(['tarea', 'sesion', 'desde']);
 const BITACORA_KEYS = new Set(['at', 'quien', 'tarea', 'que', 'via', 'cita', 'pedido', 'migradoDe']);
 const VIEJAS = new Set(['integracion', 'lotes', 'roadmaps', 'bandeja', 'permisos']);
-// Pasa a true en el corte (fase 3b), con el OK del owner: las colecciones viejas quedan en sólo lectura.
-export const CORTE_HECHO = false;
+// true desde el corte (fase 3b del plan de la Torre): las colecciones viejas quedan en sólo lectura.
+export const CORTE_HECHO = true;
 const OPS = new Set(['set', 'merge', 'update', 'delete']);
 const SAFE_SEGMENT = /^[A-Za-z0-9_-]+$/;
 const SAFE_KEY = /^[A-Za-z0-9_]+$/;
