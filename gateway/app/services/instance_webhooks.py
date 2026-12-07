@@ -694,12 +694,14 @@ def delete_webhook(instance_name: str, webhook_id: str) -> bool:
     return True
 
 
-def delete_all_instance_webhooks(instance_name: str) -> None:
+def delete_all_instance_webhooks(instance_name: str) -> bool:
     with _LOCK:
         store = _read_store_unlocked()
         if instance_name in store["instances"]:
             del store["instances"][instance_name]
             _write_store_unlocked(store)
+            return True
+    return False
 
 
 def list_enabled_webhooks_for_dispatch(instance_name: str) -> list[dict[str, Any]]:

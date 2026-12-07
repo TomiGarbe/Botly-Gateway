@@ -197,6 +197,17 @@ class CredentialManager:
             logger.warning("credential_store_load_failed", path=path, error=str(exc))
         return {"official": {}, "providerAccounts": {}}
 
+    def official_store_is_readable(self) -> bool:
+        """False when the store exists but cannot be read, which `_load` reports as empty."""
+        try:
+            with open(self._path(), "r", encoding="utf-8") as handle:
+                payload = json.load(handle)
+        except FileNotFoundError:
+            return True
+        except (OSError, ValueError):
+            return False
+        return isinstance(payload, dict) and isinstance(payload.get("official"), dict)
+
     def _save(self, payload: dict[str, Any]) -> None:
         """Replace the store atomically; each write gets its own private (0600) temporary file."""
         path = self._path()
