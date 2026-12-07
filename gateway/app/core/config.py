@@ -145,10 +145,14 @@ class Settings(BaseSettings):
     # Key rotation: the official key being replaced. It only decrypts; on
     # startup every value it opens is re-encrypted with the current key.
     # Remove it once the startup log reports migrated=0 and unreadable=0.
+    # When setting a dedicated key for the first time, put GATEWAY_API_KEY here:
+    # with a dedicated key the Gateway API key no longer opens official credentials.
     official_credentials_previous_encryption_key: str = ""
     # Dedicated key for provider-account OAuth credentials. Production must not
     # fall back to GATEWAY_API_KEY when storing these long-lived tokens.
     provider_credentials_encryption_key: str = ""
+    # Same rotation contract as official_credentials_previous_encryption_key.
+    provider_credentials_previous_encryption_key: str = ""
     # Channel-scoped credentials used exclusively for Gateway -> Core canonical
     # inbound delivery. They must never share Meta/OAuth credentials.
     core_channel_credentials_path: str = "/var/lib/botly/core/core_channel_credentials.json"
