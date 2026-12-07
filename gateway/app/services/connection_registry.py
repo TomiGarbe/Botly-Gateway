@@ -227,6 +227,12 @@ class ConnectionRegistry:
         with _LOCK:
             return legacy_name in self._read_unlocked()["deleted_legacy_names"]
 
+    def deleted_runtime_names(self) -> list[str]:
+        """Runtime names of deleted connections that no current connection uses."""
+        with _LOCK:
+            store = self._read_unlocked()
+            return sorted(name for name in store["deleted_legacy_names"] if name and name not in store["connections"])
+
     def connection_record(self, legacy_name: str) -> dict[str, Any] | None:
         with _LOCK:
             item = self._read_unlocked()["connections"].get(legacy_name)
