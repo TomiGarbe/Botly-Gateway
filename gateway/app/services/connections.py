@@ -29,6 +29,7 @@ from app.services.gateway_settings import (
 )
 from app.services.instances_contract import normalize_instance_list
 from app.services.evolution_webhook import ensure_evolution_webhook
+from app.adapters.evolution.adapter import EvolutionAdapter
 from app.core.logging import get_logger
 from app.services.connection_metadata import delete_connection_metadata
 from app.services.credential_manager import CredentialManager, ProviderAccountReference, get_credential_manager
@@ -618,6 +619,40 @@ class ConnectionService:
                 step()
             except Exception as exc:  # noqa: BLE001 - one leftover must not block the others
                 logger.warning("connection_leftover_cleanup_failed", step=name, error_type=type(exc).__name__)
+
+    def reconcile_deleted_connections(self, live_names: set[str]) -> dict[str, int]:
+        """Remove API keys and webhooks left by connections that were deleted.
+
+        Only names the registry recorded as deleted are candidates, so a missing
+        or unreadable registry removes nothing. The legacy endpoints can reuse a
+        deleted name without clearing that record, so a name is kept while
+        Evolution lists it, while it is outside this Gateway's Evolution scope
+        (it may be alive without being listed) or while it has official
+        credentials. Every kept name is logged for a person to review.
+        """
+        result = {"api_keys": 0, "webhooks": 0, "kept": 0, "failed": 0}
+        if not self._credentials.official_store_is_readable():
+            raise RuntimeError("Official credentials store is unreadable")
+        for name in self._registry.deleted_runtime_names():
+            reason = (
+                "listed_by_evolution" if name in live_names
+                else "outside_evolution_scope" if EvolutionAdapter.managed_elsewhere(name)
+                else "official_credentials" if self._credentials.get_official_credentials_info(name) is not None
+                else None
+            )
+            if reason:
+                result["kept"] += 1
+                logger.warning("deleted_connection_kept", instance=name, reason=reason)
+                continue
+            for step, remove in (("api_keys", delete_instance_key_record), ("webhooks", delete_all_instance_webhooks)):
+                try:
+                    if remove(name):
+                        result[step] += 1
+                        logger.info("connection_leftover_removed", step=step, instance=name)
+                except Exception as exc:  # noqa: BLE001 - one leftover must not block the others
+                    result["failed"] += 1
+                    logger.warning("connection_leftover_cleanup_failed", step=step, instance=name, error_type=type(exc).__name__)
+        return result
 
     def connection_runtime_name(self, connection_id: str) -> str:
         record = self._registry.connection_record_by_id(connection_id)

@@ -265,13 +265,15 @@ def revoke_instance_key(instance_name: str) -> dict[str, Any]:
     return get_instance_key_info(instance_name, reveal=False)
 
 
-def delete_instance_key_record(instance_name: str) -> None:
+def delete_instance_key_record(instance_name: str) -> bool:
     with _LOCK:
         store = _read_store_unlocked()
         if instance_name in store["instances"]:
             del store["instances"][instance_name]
             _write_store_unlocked(store)
             logger.info("instance_api_key_deleted_with_instance", instance=instance_name)
+            return True
+    return False
 
 
 def authenticate_instance_token(token: str) -> dict[str, Any] | None:

@@ -63,16 +63,32 @@ async def _migrate_legacy_connections() -> int | None:
         return None
 
 
+def _reconcile_deleted_connections(fetched: object, instances_list: list[dict]) -> None:
+    """Limpia los restos de conexiones borradas, sólo si se conocen todas las instancias vivas.
+
+    Una lista vacía no alcanza: Evolution puede estar recién arrancado o apuntar a otra base."""
+    if not isinstance(fetched, list) or not fetched or len(fetched) != len(instances_list):
+        logger.warning("deleted_connections_reconciliation_skipped", reason="incomplete_instance_list")
+        return
+    try:
+        result = _connection_service.reconcile_deleted_connections({str(item["name"]) for item in instances_list})
+        logger.info("deleted_connections_reconciliation_complete", **result)
+    except Exception as exc:  # noqa: BLE001 - la limpieza nunca impide arrancar
+        logger.error("deleted_connections_reconciliation_failed", error_type=type(exc).__name__)
+
+
 async def _startup_recovery() -> None:
     logger.info("[BOOT][INIT] startup recovery begin")
     try:
         fetched = await _connection_manager.list_instances()
     except Exception as exc:
         logger.warning("startup_recovery_failed_fetch_instances", error=str(exc))
+        logger.warning("deleted_connections_reconciliation_skipped", reason="evolution_unavailable")
         return
 
     instances_list = normalize_instance_list(fetched)
     logger.info("startup_instances_loaded", count=len(instances_list))
+    _reconcile_deleted_connections(fetched, instances_list)
 
     # An open WhatsApp socket does not prove that Evolution retained its callback.
     # Verify every runtime in the background so startup remains non-blocking.

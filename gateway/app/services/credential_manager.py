@@ -197,6 +197,17 @@ class CredentialManager:
             logger.warning("credential_store_load_failed", path=path, error=str(exc))
         return {"official": {}, "providerAccounts": {}}
 
+    def official_store_is_readable(self) -> bool:
+        """False when the store exists but cannot be read, which `_load` reports as empty."""
+        try:
+            with open(self._path(), "r", encoding="utf-8") as handle:
+                payload = json.load(handle)
+        except FileNotFoundError:
+            return True
+        except (OSError, ValueError):
+            return False
+        return isinstance(payload, dict) and isinstance(payload.get("official"), dict)
+
     def _save(self, payload: dict[str, Any]) -> None:
         """Replace the store atomically; each write gets its own private (0600) temporary file."""
         path = self._path()
@@ -218,10 +229,11 @@ class CredentialManager:
 
     @staticmethod
     def _official_materials() -> list[str]:
-        """Current official key first, then keys that only read pre-rotation values.
+        """Current official key first, then the previous one, which only decrypts.
 
-        The Gateway API key is only a backwards-compatible fallback; deployments
-        should set a dedicated OFFICIAL_CREDENTIALS_ENCRYPTION_KEY. Without a
+        The Gateway API key is used only while there is no dedicated
+        OFFICIAL_CREDENTIALS_ENCRYPTION_KEY; with one, it opens nothing. To move
+        from it to a dedicated key, configure it as the previous key. Without a
         current key the list is empty: the previous key never encrypts.
         """
         settings = get_settings()
@@ -231,15 +243,19 @@ class CredentialManager:
         primary = configured_key or fallback_key
         if not primary:
             return []
-        return _dedupe([primary, previous_key, fallback_key])
+        return _dedupe([primary, previous_key])
 
     @staticmethod
     def _provider_materials() -> list[str]:
-        """Dedicated provider key, or (outside production) the official chain."""
+        """Dedicated provider key and its previous one, or (outside production) the official chain.
+
+        The previous key only decrypts, and only next to a dedicated key.
+        """
         settings = get_settings()
         dedicated = str(getattr(settings, "provider_credentials_encryption_key", "") or "").strip()
         if dedicated:
-            return [dedicated]
+            previous = str(getattr(settings, "provider_credentials_previous_encryption_key", "") or "").strip()
+            return _dedupe([dedicated, previous])
         environment = str(getattr(settings, "environment", "development") or "development").strip().lower()
         if environment in {"production", "prod"}:
             raise RuntimeError("PROVIDER_CREDENTIALS_ENCRYPTION_KEY is required in production")

@@ -10,12 +10,13 @@ from app.services.credential_manager import CredentialManager, ProviderAccountRe
 ACCOUNT = ProviderAccountReference(provider_id="meta", channel_type="instagram", provider_account_id="1784")
 
 
-def _use(monkeypatch, tmp_path, *, current="", previous="", gateway="gateway-key", provider="", environment="development"):
+def _use(monkeypatch, tmp_path, *, current="", previous="", gateway="gateway-key", provider="", provider_previous="", environment="development"):
     settings = SimpleNamespace(
         official_credentials_path=str(tmp_path / "credentials.json"),
         official_credentials_encryption_key=current,
         official_credentials_previous_encryption_key=previous,
         provider_credentials_encryption_key=provider,
+        provider_credentials_previous_encryption_key=provider_previous,
         gateway_api_key=gateway,
         environment=environment,
     )
@@ -127,3 +128,42 @@ def test_provider_credentials_on_the_official_fallback_follow_the_rotation(monke
 
     _use(monkeypatch, tmp_path, current="new-key")
     assert CredentialManager().get_provider_access_token(ACCOUNT) == "ig-token"
+
+
+def test_gateway_key_opens_nothing_once_there_is_a_dedicated_key(monkeypatch, tmp_path) -> None:
+    _use(monkeypatch, tmp_path, gateway="gateway-key")
+    _official(CredentialManager())
+    before = (tmp_path / "credentials.json").read_bytes()
+
+    _use(monkeypatch, tmp_path, current="new-key", gateway="gateway-key")
+    with pytest.raises(RuntimeError, match="No se pudo descifrar"):
+        CredentialManager().get_official_access_token("one")
+    assert CredentialManager().reencrypt_stored_credentials() == {"migrated": 0, "unreadable": 2}
+    assert (tmp_path / "credentials.json").read_bytes() == before
+
+    # The supported way out of the Gateway key: configure it as the previous one.
+    _use(monkeypatch, tmp_path, current="new-key", previous="gateway-key", gateway="gateway-key")
+    assert CredentialManager().reencrypt_stored_credentials() == {"migrated": 2, "unreadable": 0}
+    _use(monkeypatch, tmp_path, current="new-key", gateway="gateway-key")
+    assert CredentialManager().get_official_access_token("one") == "meta-token"
+
+
+def test_provider_credentials_written_with_previous_key_are_reencrypted(monkeypatch, tmp_path) -> None:
+    _use(monkeypatch, tmp_path, current="official", provider="old-provider", environment="production")
+    _official(CredentialManager())
+    CredentialManager().upsert_provider_credentials(account=ACCOUNT, access_token="ig-token", access_token_ref="ref", source="test")
+
+    _use(monkeypatch, tmp_path, current="official", provider="new-provider", provider_previous="old-provider", environment="production")
+    assert CredentialManager().get_provider_access_token(ACCOUNT) == "ig-token"
+    assert CredentialManager().reencrypt_stored_credentials() == {"migrated": 1, "unreadable": 0}
+    assert CredentialManager().reencrypt_stored_credentials() == {"migrated": 0, "unreadable": 0}
+
+    _use(monkeypatch, tmp_path, current="official", provider="new-provider", environment="production")
+    assert CredentialManager().get_provider_access_token(ACCOUNT) == "ig-token"
+    assert CredentialManager().get_official_access_token("one") == "meta-token"
+
+
+def test_previous_provider_key_alone_does_not_count_as_a_provider_key(monkeypatch, tmp_path) -> None:
+    _use(monkeypatch, tmp_path, current="official", provider_previous="old-provider", environment="production")
+    with pytest.raises(RuntimeError, match="PROVIDER_CREDENTIALS_ENCRYPTION_KEY"):
+        CredentialManager().upsert_provider_credentials(account=ACCOUNT, access_token="ig-token", access_token_ref="ref", source="test")
