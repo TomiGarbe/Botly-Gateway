@@ -146,3 +146,21 @@ def test_first_webhook_and_unmarked_legacy_webhooks_are_still_accepted(client, s
     assert client.post("/instances/nueva/webhooks", json=_body(CHANNEL_A)).status_code == 200
     store["legacy"] = [{"id": "wh0", "customHeaders": {}, "url": "u"}]
     assert client.put("/instances/legacy/webhooks/wh0", json=_body(CHANNEL_A)).status_code == 200
+
+
+def test_an_empty_duplicate_of_the_mark_does_not_hide_the_owner(client, store):
+    store["victima"] = [{"id": "wh0", "customHeaders": {"x-botly-channel-id": "", "X-Botly-Channel-Id": CHANNEL_A}, "url": "u"}]
+
+    response = client.put("/instances/victima/webhooks/wh0", json=_body(CHANNEL_B))
+
+    assert response.status_code == 409
+
+
+def test_a_request_with_two_different_marks_is_rejected(client, store):
+    body = _body(CHANNEL_A)
+    body["customHeaders"]["x-botly-channel-id"] = CHANNEL_B
+
+    response = client.post("/instances/nueva/webhooks", json=body)
+
+    assert response.status_code == 400
+    assert "nueva" not in store

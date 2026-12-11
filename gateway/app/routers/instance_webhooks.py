@@ -53,15 +53,27 @@ def _check_instance_scope(request: Request, instance_name: str) -> None:
 # global key and does not say which business asks, so the mark is what keeps one
 # channel from taking over or turning off the webhook of another on the same instance.
 _CHANNEL_HEADER = "x-botly-channel-id"
+# Never a channel id: a webhook carrying two different marks matches no request.
+_AMBIGUOUS_OWNER = "\x00ambiguous"
+
+
+def _channel_marks(custom_headers: Any) -> set[str]:
+    if not isinstance(custom_headers, dict):
+        return set()
+    return {
+        str(value or "").strip()
+        for key, value in custom_headers.items()
+        if str(key).strip().lower() == _CHANNEL_HEADER and str(value or "").strip()
+    }
 
 
 def _channel_owner(custom_headers: Any) -> str:
-    if not isinstance(custom_headers, dict):
-        return ""
-    for key, value in custom_headers.items():
-        if str(key).strip().lower() == _CHANNEL_HEADER:
-            return str(value or "").strip()
-    return ""
+    """The channel a webhook (or a request) carries; whatever the header's case, an empty duplicate never hides it."""
+    marks = _channel_marks(custom_headers)
+    if len(marks) > 1:
+        # Two spellings with different channels: claims no single owner, so it matches none.
+        return _AMBIGUOUS_OWNER
+    return next(iter(marks), "")
 
 
 def _require_channel_owner(instance_name: str, *, claimed: str, webhook_id: str | None = None) -> None:
@@ -69,6 +81,8 @@ def _require_channel_owner(instance_name: str, *, claimed: str, webhook_id: str 
 
     ``webhook_id`` None checks every webhook of the instance (create); otherwise only that one (update).
     """
+    if claimed == _AMBIGUOUS_OWNER:
+        raise HTTPException(status_code=400, detail="X-Botly-Channel-Id repetido con valores distintos")
     for item in list_instance_webhooks(instance_name, reveal_secrets=True):
         if webhook_id is not None and str(item.get("id") or "") != webhook_id:
             continue
