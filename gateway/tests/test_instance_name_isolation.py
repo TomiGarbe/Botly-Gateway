@@ -195,3 +195,19 @@ def test_listing_shows_only_the_channel_mark_and_masks_every_other_header(monkey
     assert item["customHeaders"]["X-Api-Key"] == service.REDACTED
     assert item["authConfig"]["token"] == service.REDACTED
     assert "secret" not in str(item)
+
+
+def test_dispatch_metrics_keeps_the_channel_mark_masked(client, monkeypatch):
+    # Any panel session can read this route for any instance, so it must not hand out
+    # another business's Core channel id the way the scoped listing does.
+    from app.routers import webhooks as webhooks_router
+
+    stored = [{"id": "wh0", "url": "https://core.example/webhooks/gateway", "customHeaders": {"X-Botly-Channel-Id": CHANNEL_A}}]
+    monkeypatch.setattr(webhooks_router, "list_instance_webhooks", lambda instance, reveal_secrets=False: [dict(i) for i in stored])
+
+    response = client.get("/webhooks/dispatch-metrics", params={"instance": "ajena"})
+
+    assert response.status_code == 200
+    headers = response.json()["webhooks"][0]["customHeaders"]
+    assert headers == {"X-Botly-Channel-Id": "[REDACTED]"}
+    assert CHANNEL_A not in response.text

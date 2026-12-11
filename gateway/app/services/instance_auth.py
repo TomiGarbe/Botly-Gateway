@@ -181,7 +181,9 @@ def _new_record(instance_name: str, instance_id: str | None = None) -> tuple[dic
     )
 
 
-def ensure_instance_key(instance_name: str, instance_id: str | None = None) -> dict[str, Any]:
+def ensure_instance_key(
+    instance_name: str, instance_id: str | None = None, *, replace_revoked: bool = False
+) -> dict[str, Any]:
     with _LOCK:
         store = _read_store_unlocked()
         instances = store["instances"]
@@ -191,10 +193,10 @@ def ensure_instance_key(instance_name: str, instance_id: str | None = None) -> d
                 record["instanceId"] = instance_id
                 _write_store_unlocked(store)
             return {"created": False, "instance": instance_name}
-        if isinstance(record, dict) and record.get("enabled") is False:
+        if isinstance(record, dict) and record.get("enabled") is False and not replace_revoked:
             # Revoked on purpose (revoke_instance_key is the only writer of enabled=False): listing
-            # instances or opening the key screen must not hand out a new one. Only enable or
-            # regenerate bring it back.
+            # instances or opening the key screen must not hand out a new one. Only enable,
+            # regenerate or a freshly created instance (replace_revoked) bring it back.
             return {"created": False, "instance": instance_name, "revoked": True}
 
         new_record, _ = _new_record(instance_name, instance_id=instance_id)
@@ -251,17 +253,18 @@ def revoke_instance_key(instance_name: str) -> dict[str, Any]:
         store = _read_store_unlocked()
         record = store["instances"].get(instance_name)
         if not isinstance(record, dict):
-            # Nothing to revoke. Writing a revoked record here would keep a name that is
-            # reused later (e.g. instance deleted before its key) from ever getting a key.
-            record = None
-        else:
-            record["enabled"] = False
-            record["apiKeyHash"] = None
-            record["apiKeyPrefix"] = None
-            record["apiKeyCiphertext"] = None
-            _write_store_unlocked(store)
-    if record is not None:
-        logger.warning("instance_api_key_revoked", instance=instance_name)
+            # No key yet (the instance was never listed, or it was already deleted). Leave a
+            # revoked record anyway: otherwise the next listing would issue a working key for a
+            # business that was just shut down. Deleting the instance removes this record, and
+            # creating one under the same name replaces it.
+            record = {"instanceId": instance_name, "createdAt": _now_iso(), "lastUsedAt": None}
+            store["instances"][instance_name] = record
+        record["enabled"] = False
+        record["apiKeyHash"] = None
+        record["apiKeyPrefix"] = None
+        record["apiKeyCiphertext"] = None
+        _write_store_unlocked(store)
+    logger.warning("instance_api_key_revoked", instance=instance_name)
     return get_instance_key_info(instance_name, reveal=False)
 
 

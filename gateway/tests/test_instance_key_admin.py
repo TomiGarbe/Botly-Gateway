@@ -84,12 +84,36 @@ def test_an_instance_without_a_key_still_gets_one(monkeypatch, tmp_path):
     assert instance_auth.get_instance_key_info("nueva")["enabled"] is True
 
 
-def test_revoking_a_name_without_a_key_does_not_block_its_reuse(monkeypatch, tmp_path):
+def test_revoking_an_instance_that_never_had_a_key_keeps_it_without_one(monkeypatch, tmp_path):
+    from app.services import instance_auth
+
+    monkeypatch.setattr(instance_auth, "_storage_path", lambda: tmp_path / "instance_keys.json")
+
+    # Core revokes a deleted business whose instance was never listed (no key record yet).
+    assert instance_auth.revoke_instance_key("nunca_listada")["enabled"] is False
+    # The next listing or key screen must not hand out a working key.
+    assert instance_auth.ensure_instance_key("nunca_listada")["created"] is False
+    info = instance_auth.get_instance_key_info("nunca_listada")
+    assert info["enabled"] is False and info["hasApiKey"] is False
+
+
+def test_a_new_instance_under_a_revoked_name_gets_a_key(monkeypatch, tmp_path):
     from app.services import instance_auth
 
     monkeypatch.setattr(instance_auth, "_storage_path", lambda: tmp_path / "instance_keys.json")
 
     # Core may delete the instance (and its key record) before revoking the key.
-    assert instance_auth.revoke_instance_key("reusada")["enabled"] is False
-    assert instance_auth.ensure_instance_key("reusada")["created"] is True
+    instance_auth.revoke_instance_key("reusada")
+    # Creating the instance again (Meta signup) replaces the revoked record.
+    assert instance_auth.ensure_instance_key("reusada", replace_revoked=True)["created"] is True
     assert instance_auth.get_instance_key_info("reusada")["enabled"] is True
+
+
+def test_deleting_the_instance_frees_a_revoked_name(monkeypatch, tmp_path):
+    from app.services import instance_auth
+
+    monkeypatch.setattr(instance_auth, "_storage_path", lambda: tmp_path / "instance_keys.json")
+
+    instance_auth.revoke_instance_key("borrada")
+    assert instance_auth.delete_instance_key_record("borrada") is True
+    assert instance_auth.ensure_instance_key("borrada")["created"] is True

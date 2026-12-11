@@ -124,7 +124,9 @@ async def complete_signup(body: MetaSignupCompleteRequest, request: Request):
         raise HTTPException(status_code=status_code if isinstance(status_code, int) else 502, detail=str(exc))
 
     result = completion.instance
-    instance_auth.ensure_instance_key(instance_name, instance_id=instance_name)
+    # The signup just created this instance: a key revoked under the same name belonged to a
+    # business that no longer exists.
+    instance_auth.ensure_instance_key(instance_name, instance_id=instance_name, replace_revoked=True)
     if "WHATSAPP_BUSINESS_APP_ONBOARDING" in str(body.session_info or "").upper():
         # Coexistence: Meta only accepts the history request within 24h of onboarding.
         asyncio.create_task(_request_coexistence_sync(instance_name))
