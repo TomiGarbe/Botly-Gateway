@@ -1,7 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -10,6 +10,7 @@ from slowapi.middleware import SlowAPIMiddleware
 
 from app.core.client_ip import TrustedProxyMiddleware, client_ip
 from app.core.config import ephemeral_state_paths, get_settings
+from app.core.instance_names import reject_unsafe_instance_name
 from app.core.logging import setup_logging, get_logger
 from app.middleware.auth import AuthMiddleware
 from app.middleware.cors_diagnostics import CorsDiagnosticsMiddleware
@@ -189,6 +190,8 @@ api = FastAPI(
     docs_url="/docs",
     redoc_url=None,
     lifespan=lifespan,
+    # Every route with {instance_name}: one rule, so no endpoint can forget it.
+    dependencies=[Depends(reject_unsafe_instance_name)],
 )
 
 api.state.limiter = limiter

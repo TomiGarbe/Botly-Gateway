@@ -4,6 +4,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 
+from app.core.instance_names import validate_instance_name
 from app.core.logging import get_logger
 from app.connections import get_connection_manager
 from app.models.requests import ActivityTestRecordRequest, CreateInstanceRequest
@@ -23,11 +24,8 @@ logger = get_logger(__name__)
 router = APIRouter(prefix="/instances", tags=["instances"])
 _connection_manager = get_connection_manager()
 
-def _validate_instance_name(instance_name: str) -> str:
-    cleaned = str(instance_name or "").strip()
-    if not cleaned or cleaned == "-" or not all(ch.islower() or ch.isdigit() or ch == "_" for ch in cleaned):
-        raise HTTPException(status_code=400, detail="Nombre de instancia invalido")
-    return cleaned
+# [a-z0-9_]+ ASCII only: the same rule as every {instance_name} route (app.core.instance_names).
+_validate_instance_name = validate_instance_name
 
 
 def _apply_http_error(exc: Exception, *, fallback_status: int = 502) -> HTTPException:
@@ -296,6 +294,16 @@ async def delete(instance_name: str):
         raise _apply_http_error(exc)
 
 
+def _is_admin(request: Request) -> bool:
+    """The Gateway's own global key is the admin credential (Core revokes a deleted business's keys with it).
+
+    Nothing else sets ``is_admin`` today; an instance key or a panel session does not pass.
+    """
+    if getattr(request.state, "auth_method", None) == "gateway_api_key":
+        return True
+    return bool(getattr(request.state, "is_admin", False))
+
+
 @router.get("/{instance_name}/api-key")
 async def get_instance_api_key(instance_name: str, request: Request, reveal: bool = Query(default=False)):
     instance_name = _validate_instance_name(instance_name)
@@ -309,7 +317,7 @@ async def get_instance_api_key(instance_name: str, request: Request, reveal: boo
 @router.post("/{instance_name}/api-key/regenerate")
 async def regenerate_instance_api_key(instance_name: str, request: Request):
     instance_name = _validate_instance_name(instance_name)
-    if not bool(getattr(request.state, "is_admin", False)):
+    if not _is_admin(request):
         raise HTTPException(status_code=403, detail="Solo admin puede regenerar API key")
     return instance_auth.create_or_regenerate_instance_key(instance_name, instance_id=instance_name)
 
@@ -317,7 +325,7 @@ async def regenerate_instance_api_key(instance_name: str, request: Request):
 @router.delete("/{instance_name}/api-key")
 async def revoke_api_key(instance_name: str, request: Request):
     instance_name = _validate_instance_name(instance_name)
-    if not bool(getattr(request.state, "is_admin", False)):
+    if not _is_admin(request):
         raise HTTPException(status_code=403, detail="Solo admin puede revocar API key")
     return instance_auth.revoke_instance_key(instance_name)
 
@@ -325,6 +333,6 @@ async def revoke_api_key(instance_name: str, request: Request):
 @router.post("/{instance_name}/api-key/enable")
 async def enable_api_key(instance_name: str, request: Request):
     instance_name = _validate_instance_name(instance_name)
-    if not bool(getattr(request.state, "is_admin", False)):
+    if not _is_admin(request):
         raise HTTPException(status_code=403, detail="Solo admin puede habilitar API key")
     return instance_auth.create_or_regenerate_instance_key(instance_name, instance_id=instance_name)
