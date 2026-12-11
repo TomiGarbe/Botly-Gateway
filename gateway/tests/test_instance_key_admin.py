@@ -104,8 +104,10 @@ def test_a_new_instance_under_a_revoked_name_gets_a_key(monkeypatch, tmp_path):
 
     # Core may delete the instance (and its key record) before revoking the key.
     instance_auth.revoke_instance_key("reusada")
-    # Creating the instance again (Meta signup) replaces the revoked record.
-    assert instance_auth.ensure_instance_key("reusada", replace_revoked=True)["created"] is True
+    # Listing it or re-running a signup does not bring the key back...
+    assert instance_auth.ensure_instance_key("reusada")["created"] is False
+    # ...creating the instance again (POST /instances) does.
+    assert instance_auth.create_or_regenerate_instance_key("reusada")["enabled"] is True
     assert instance_auth.get_instance_key_info("reusada")["enabled"] is True
 
 
