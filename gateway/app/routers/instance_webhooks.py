@@ -3,6 +3,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
+from app.core.instance_names import validate_instance_name
 from app.core.logging import get_logger
 from app.core.secret_protection import SecretRedactor
 from app.models.requests import WebhookConfigRequest, WebhookEnabledRequest
@@ -31,11 +32,8 @@ logger = get_logger(__name__)
 router = APIRouter(prefix="/instances/{instance_name}/webhooks", tags=["instance-webhooks"], deprecated=True)
 
 
-def _validate_instance_name(instance_name: str) -> str:
-    cleaned = str(instance_name or "").strip()
-    if not cleaned or not all(ch.islower() or ch.isdigit() or ch == "_" for ch in cleaned):
-        raise HTTPException(status_code=400, detail="Nombre de instancia invalido")
-    return cleaned
+# [a-z0-9_]+ ASCII only: the same rule as every {instance_name} route (app.core.instance_names).
+_validate_instance_name = validate_instance_name
 
 
 def _validate_url(url: str) -> str:
@@ -51,6 +49,36 @@ def _check_instance_scope(request: Request, instance_name: str) -> None:
         raise HTTPException(status_code=403, detail="Token no autorizado para esta instancia")
 
 
+# Core marks the webhook of each of its channels with this header. Core calls with one
+# global key and does not say which business asks, so the mark is what keeps one
+# channel from taking over or turning off the webhook of another on the same instance.
+_CHANNEL_HEADER = "x-botly-channel-id"
+
+
+def _channel_owner(custom_headers: Any) -> str:
+    if not isinstance(custom_headers, dict):
+        return ""
+    for key, value in custom_headers.items():
+        if str(key).strip().lower() == _CHANNEL_HEADER:
+            return str(value or "").strip()
+    return ""
+
+
+def _require_channel_owner(instance_name: str, *, claimed: str, webhook_id: str | None = None) -> None:
+    """409 when a webhook already marked for another channel would be created beside or overwritten.
+
+    ``webhook_id`` None checks every webhook of the instance (create); otherwise only that one (update).
+    """
+    for item in list_instance_webhooks(instance_name, reveal_secrets=True):
+        if webhook_id is not None and str(item.get("id") or "") != webhook_id:
+            continue
+        owner = _channel_owner(item.get("customHeaders"))
+        if owner and owner != claimed:
+            logger.warning("webhook_owner_conflict", instance=instance_name, webhook_id=item.get("id"))
+            audit_event("instance_webhook_owner_conflict", instance=instance_name, webhookId=item.get("id"))
+            raise HTTPException(status_code=409, detail="La instancia ya tiene un webhook de otro canal")
+
+
 @router.get("")
 @router.get("/", include_in_schema=False)
 async def list_webhooks(instance_name: str, request: Request):
@@ -64,6 +92,7 @@ async def list_webhooks(instance_name: str, request: Request):
 async def create_webhook_route(instance_name: str, request: Request, body: WebhookConfigRequest):
     name = _validate_instance_name(instance_name)
     _check_instance_scope(request, name)
+    _require_channel_owner(name, claimed=_channel_owner(body.customHeaders))
     item = create_webhook(
         name,
         name=body.name,
@@ -89,6 +118,8 @@ async def create_webhook_route(instance_name: str, request: Request, body: Webho
 async def update_webhook_route(instance_name: str, webhook_id: str, request: Request, body: WebhookConfigRequest):
     name = _validate_instance_name(instance_name)
     _check_instance_scope(request, name)
+    # customHeaders replaces the stored ones: a request without the mark would erase it.
+    _require_channel_owner(name, claimed=_channel_owner(body.customHeaders), webhook_id=webhook_id)
     item = update_webhook(
         name,
         webhook_id,

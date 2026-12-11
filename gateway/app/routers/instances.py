@@ -4,6 +4,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 
+from app.core.instance_names import validate_instance_name
 from app.core.logging import get_logger
 from app.connections import get_connection_manager
 from app.models.requests import ActivityTestRecordRequest, CreateInstanceRequest
@@ -23,11 +24,8 @@ logger = get_logger(__name__)
 router = APIRouter(prefix="/instances", tags=["instances"])
 _connection_manager = get_connection_manager()
 
-def _validate_instance_name(instance_name: str) -> str:
-    cleaned = str(instance_name or "").strip()
-    if not cleaned or cleaned == "-" or not all(ch.islower() or ch.isdigit() or ch == "_" for ch in cleaned):
-        raise HTTPException(status_code=400, detail="Nombre de instancia invalido")
-    return cleaned
+# [a-z0-9_]+ ASCII only: the same rule as every {instance_name} route (app.core.instance_names).
+_validate_instance_name = validate_instance_name
 
 
 def _apply_http_error(exc: Exception, *, fallback_status: int = 502) -> HTTPException:
