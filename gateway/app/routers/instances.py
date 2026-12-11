@@ -294,6 +294,16 @@ async def delete(instance_name: str):
         raise _apply_http_error(exc)
 
 
+def _is_admin(request: Request) -> bool:
+    """The Gateway's own global key is the admin credential (Core revokes a deleted business's keys with it).
+
+    Nothing else sets ``is_admin`` today; an instance key or a panel session does not pass.
+    """
+    if getattr(request.state, "auth_method", None) == "gateway_api_key":
+        return True
+    return bool(getattr(request.state, "is_admin", False))
+
+
 @router.get("/{instance_name}/api-key")
 async def get_instance_api_key(instance_name: str, request: Request, reveal: bool = Query(default=False)):
     instance_name = _validate_instance_name(instance_name)
@@ -307,7 +317,7 @@ async def get_instance_api_key(instance_name: str, request: Request, reveal: boo
 @router.post("/{instance_name}/api-key/regenerate")
 async def regenerate_instance_api_key(instance_name: str, request: Request):
     instance_name = _validate_instance_name(instance_name)
-    if not bool(getattr(request.state, "is_admin", False)):
+    if not _is_admin(request):
         raise HTTPException(status_code=403, detail="Solo admin puede regenerar API key")
     return instance_auth.create_or_regenerate_instance_key(instance_name, instance_id=instance_name)
 
@@ -315,7 +325,7 @@ async def regenerate_instance_api_key(instance_name: str, request: Request):
 @router.delete("/{instance_name}/api-key")
 async def revoke_api_key(instance_name: str, request: Request):
     instance_name = _validate_instance_name(instance_name)
-    if not bool(getattr(request.state, "is_admin", False)):
+    if not _is_admin(request):
         raise HTTPException(status_code=403, detail="Solo admin puede revocar API key")
     return instance_auth.revoke_instance_key(instance_name)
 
@@ -323,6 +333,6 @@ async def revoke_api_key(instance_name: str, request: Request):
 @router.post("/{instance_name}/api-key/enable")
 async def enable_api_key(instance_name: str, request: Request):
     instance_name = _validate_instance_name(instance_name)
-    if not bool(getattr(request.state, "is_admin", False)):
+    if not _is_admin(request):
         raise HTTPException(status_code=403, detail="Solo admin puede habilitar API key")
     return instance_auth.create_or_regenerate_instance_key(instance_name, instance_id=instance_name)

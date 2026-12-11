@@ -1,0 +1,58 @@
+"""Core revokes a deleted business's instance key with the Gateway's global key."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+import app.middleware.auth as auth_middleware
+from app.main import api
+from app.routers import instances as router
+
+KEY = "test-only-gateway-key"
+
+
+@pytest.fixture
+def calls(monkeypatch):
+    seen: list[tuple[str, str]] = []
+    monkeypatch.setattr(auth_middleware, "get_settings", lambda: SimpleNamespace(gateway_api_key=KEY))
+    monkeypatch.setattr(router.instance_auth, "revoke_instance_key", lambda name: seen.append(("revoke", name)) or {"enabled": False})
+    monkeypatch.setattr(
+        router.instance_auth,
+        "create_or_regenerate_instance_key",
+        lambda name, instance_id: seen.append(("regenerate", name)) or {"enabled": True},
+    )
+    return seen
+
+
+def test_global_key_revokes_an_instance_key(calls):
+    response = TestClient(api, headers={"X-API-Key": KEY}).delete("/instances/negocio_borrado/api-key")
+
+    assert response.status_code == 200
+    assert calls == [("revoke", "negocio_borrado")]
+
+
+@pytest.mark.parametrize(("method", "path"), [("post", "/instances/n1/api-key/regenerate"), ("post", "/instances/n1/api-key/enable")])
+def test_global_key_passes_the_other_admin_key_routes(calls, method, path):
+    assert getattr(TestClient(api, headers={"X-API-Key": KEY}), method)(path).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        SimpleNamespace(auth_method="instance_api_key", auth_instance="n1"),
+        SimpleNamespace(auth_method="restricted_key", auth_instance="n1"),
+        SimpleNamespace(user={"id": "u1"}),
+        SimpleNamespace(),
+    ],
+)
+def test_anything_but_the_global_key_is_not_admin(state):
+    assert router._is_admin(SimpleNamespace(state=state)) is False
+
+
+def test_without_any_key_the_route_is_refused(calls):
+    response = TestClient(api).delete("/instances/n1/api-key")
+
+    assert response.status_code == 401
+    assert calls == []
