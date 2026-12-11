@@ -420,6 +420,9 @@ def _mask_secret(value: str, keep_start: int = 4, keep_end: int = 2) -> str:
     return f"{raw[:keep_start]}...{raw[-keep_end:]}"
 
 
+_CHANNEL_MARK_HEADER = "x-botly-channel-id"
+
+
 def _public_webhook(record: dict[str, Any], reveal_secrets: bool = False) -> dict[str, Any]:
     item = copy.deepcopy(record)
     auth = item.get("authConfig") if isinstance(item.get("authConfig"), dict) else {}
@@ -435,7 +438,13 @@ def _public_webhook(record: dict[str, Any], reveal_secrets: bool = False) -> dic
     item["authConfig"] = safe_auth
     custom_headers = item.get("customHeaders") if isinstance(item.get("customHeaders"), dict) else {}
     if not reveal_secrets:
-        item["customHeaders"] = {str(key): REDACTED for key in custom_headers if str(key).strip()}
+        # The channel mark is an id, not a secret: Core needs it to find its own webhook
+        # instead of matching the URL every channel shares.
+        item["customHeaders"] = {
+            str(key): (str(value or "") if str(key).strip().lower() == _CHANNEL_MARK_HEADER else REDACTED)
+            for key, value in custom_headers.items()
+            if str(key).strip()
+        }
         item["hasCustomHeaders"] = bool(custom_headers)
         item["url"] = SecretRedactor.redact_url(str(item.get("url") or ""))
     return item

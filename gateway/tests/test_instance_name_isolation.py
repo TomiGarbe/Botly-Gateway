@@ -171,3 +171,27 @@ def test_a_stored_webhook_with_two_marks_matches_no_channel(client, store):
 
     assert client.put("/instances/victima/webhooks/wh0", json=_body(CHANNEL_A)).status_code == 409
     assert client.put("/instances/victima/webhooks/wh0", json=_body(CHANNEL_B)).status_code == 409
+
+
+@pytest.mark.parametrize("mark_header", ["X-Botly-Channel-Id", "x-botly-channel-id", "X-BOTLY-CHANNEL-ID"])
+def test_listing_shows_only_the_channel_mark_and_masks_every_other_header(monkeypatch, tmp_path, mark_header):
+    from app.services import instance_webhooks as service
+
+    monkeypatch.setattr(service, "_storage_path", lambda: tmp_path / "instance_webhooks.json")
+    service.create_webhook(
+        "propia",
+        name=None,
+        url="https://core.example/webhooks/gateway",
+        enabled=True,
+        auth_type="BEARER",
+        auth_config={"token": "secret-token"},
+        custom_headers={mark_header: CHANNEL_A, "X-Botly-Contract-Version": "canonical-v1", "X-Api-Key": "secret-header"},
+    )
+
+    [item] = service.list_instance_webhooks("propia")
+
+    assert item["customHeaders"][mark_header] == CHANNEL_A
+    assert item["customHeaders"]["X-Botly-Contract-Version"] == service.REDACTED
+    assert item["customHeaders"]["X-Api-Key"] == service.REDACTED
+    assert item["authConfig"]["token"] == service.REDACTED
+    assert "secret" not in str(item)
