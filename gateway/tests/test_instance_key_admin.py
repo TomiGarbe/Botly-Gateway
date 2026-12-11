@@ -82,3 +82,14 @@ def test_an_instance_without_a_key_still_gets_one(monkeypatch, tmp_path):
 
     assert instance_auth.ensure_instance_key("nueva")["created"] is True
     assert instance_auth.get_instance_key_info("nueva")["enabled"] is True
+
+
+def test_revoking_a_name_without_a_key_does_not_block_its_reuse(monkeypatch, tmp_path):
+    from app.services import instance_auth
+
+    monkeypatch.setattr(instance_auth, "_storage_path", lambda: tmp_path / "instance_keys.json")
+
+    # Core may delete the instance (and its key record) before revoking the key.
+    assert instance_auth.revoke_instance_key("reusada")["enabled"] is False
+    assert instance_auth.ensure_instance_key("reusada")["created"] is True
+    assert instance_auth.get_instance_key_info("reusada")["enabled"] is True

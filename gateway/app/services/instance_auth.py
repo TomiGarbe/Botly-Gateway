@@ -251,22 +251,17 @@ def revoke_instance_key(instance_name: str) -> dict[str, Any]:
         store = _read_store_unlocked()
         record = store["instances"].get(instance_name)
         if not isinstance(record, dict):
-            store["instances"][instance_name] = {
-                "instanceId": instance_name,
-                "createdAt": _now_iso(),
-                "lastUsedAt": None,
-                "enabled": False,
-                "apiKeyHash": None,
-                "apiKeyPrefix": None,
-                "apiKeyCiphertext": None,
-            }
+            # Nothing to revoke. Writing a revoked record here would keep a name that is
+            # reused later (e.g. instance deleted before its key) from ever getting a key.
+            record = None
         else:
             record["enabled"] = False
             record["apiKeyHash"] = None
             record["apiKeyPrefix"] = None
             record["apiKeyCiphertext"] = None
-        _write_store_unlocked(store)
-    logger.warning("instance_api_key_revoked", instance=instance_name)
+            _write_store_unlocked(store)
+    if record is not None:
+        logger.warning("instance_api_key_revoked", instance=instance_name)
     return get_instance_key_info(instance_name, reveal=False)
 
 
