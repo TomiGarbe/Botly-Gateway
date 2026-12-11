@@ -36,6 +36,7 @@ def test_global_key_revokes_an_instance_key(calls):
 @pytest.mark.parametrize(("method", "path"), [("post", "/instances/n1/api-key/regenerate"), ("post", "/instances/n1/api-key/enable")])
 def test_global_key_passes_the_other_admin_key_routes(calls, method, path):
     assert getattr(TestClient(api, headers={"X-API-Key": KEY}), method)(path).status_code == 200
+    assert calls == [("regenerate", "n1")]
 
 
 @pytest.mark.parametrize(
@@ -56,3 +57,28 @@ def test_without_any_key_the_route_is_refused(calls):
 
     assert response.status_code == 401
     assert calls == []
+
+
+def test_a_revoked_key_stays_revoked_until_enabled_or_regenerated(monkeypatch, tmp_path):
+    from app.services import instance_auth
+
+    monkeypatch.setattr(instance_auth, "_storage_path", lambda: tmp_path / "instance_keys.json")
+    first = instance_auth.create_or_regenerate_instance_key("negocio_borrado", instance_id="negocio_borrado")
+    instance_auth.revoke_instance_key("negocio_borrado")
+
+    # Listing instances and opening the key screen call this; it must not issue a new key.
+    instance_auth.ensure_instance_key("negocio_borrado", instance_id="negocio_borrado")
+
+    info = instance_auth.get_instance_key_info("negocio_borrado")
+    assert info["enabled"] is False and info["hasApiKey"] is False
+    assert instance_auth.authenticate_instance_token(first["apiKey"]) is None
+    assert instance_auth.create_or_regenerate_instance_key("negocio_borrado")["enabled"] is True
+
+
+def test_an_instance_without_a_key_still_gets_one(monkeypatch, tmp_path):
+    from app.services import instance_auth
+
+    monkeypatch.setattr(instance_auth, "_storage_path", lambda: tmp_path / "instance_keys.json")
+
+    assert instance_auth.ensure_instance_key("nueva")["created"] is True
+    assert instance_auth.get_instance_key_info("nueva")["enabled"] is True

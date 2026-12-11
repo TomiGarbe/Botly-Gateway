@@ -191,6 +191,11 @@ def ensure_instance_key(instance_name: str, instance_id: str | None = None) -> d
                 record["instanceId"] = instance_id
                 _write_store_unlocked(store)
             return {"created": False, "instance": instance_name}
+        if isinstance(record, dict) and record.get("enabled") is False:
+            # Revoked on purpose (revoke_instance_key is the only writer of enabled=False): listing
+            # instances or opening the key screen must not hand out a new one. Only enable or
+            # regenerate bring it back.
+            return {"created": False, "instance": instance_name, "revoked": True}
 
         new_record, _ = _new_record(instance_name, instance_id=instance_id)
         instances[instance_name] = new_record

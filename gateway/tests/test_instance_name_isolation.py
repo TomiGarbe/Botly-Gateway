@@ -164,3 +164,10 @@ def test_a_request_with_two_different_marks_is_rejected(client, store):
 
     assert response.status_code == 400
     assert "nueva" not in store
+
+
+def test_a_stored_webhook_with_two_marks_matches_no_channel(client, store):
+    store["victima"] = [{"id": "wh0", "customHeaders": {"X-Botly-Channel-Id": CHANNEL_A, "x-botly-channel-id": CHANNEL_B}, "url": "u"}]
+
+    assert client.put("/instances/victima/webhooks/wh0", json=_body(CHANNEL_A)).status_code == 409
+    assert client.put("/instances/victima/webhooks/wh0", json=_body(CHANNEL_B)).status_code == 409
