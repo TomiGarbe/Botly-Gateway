@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from app.connections import get_connection_manager
 from app.core.config import get_settings
+from app.core.instance_names import validate_instance_name
 from app.core.logging import get_logger
 from app.models.requests import (
     SendTextRequest,
@@ -64,12 +65,8 @@ def _normalize_message_type(raw: Any) -> str:
     return ""
 
 
-def _validate_instance_name(raw: str) -> str:
-    value = str(raw or "").strip()
-    if not value or not all(ch.islower() or ch.isdigit() or ch == "_" for ch in value):
-        logger.warning("invalid_instance", instance=value or None)
-        raise HTTPException(status_code=400, detail="Nombre de instancia invalido")
-    return value
+# [a-z0-9_]+ ASCII only: the same rule as every {instance_name} route (app.core.instance_names).
+_validate_instance_name = validate_instance_name
 
 
 def _require_instance_token_scope(request: Request, instance_name: str) -> None:

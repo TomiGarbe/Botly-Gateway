@@ -14,7 +14,7 @@ from fastapi.responses import PlainTextResponse
 from app.core.client_ip import client_ip
 from app.core.config import get_settings
 from app.core.logging import get_logger
-from app.core.secret_protection import SecretRedactor
+from app.core.secret_protection import REDACTED, SecretRedactor
 from app.services.instance_webhooks import (
     list_enabled_webhooks_for_dispatch,
     list_instance_webhooks,
@@ -615,6 +615,12 @@ async def get_prometheus_metrics():
 async def get_dispatch_metrics(instance: str | None = None):
     if instance:
         items = list_instance_webhooks(instance, reveal_secrets=False)
+        # This route is open to any panel session for any instance: keep even the channel
+        # mark masked here (only /instances/{name}/webhooks, which checks scope, shows it).
+        for item in items:
+            headers = item.get("customHeaders")
+            if isinstance(headers, dict):
+                item["customHeaders"] = {key: REDACTED for key in headers}
         return {"instance": instance, "webhooks": items}
     events = list_events(instance=None, limit=300)
     by_instance: dict[str, dict[str, Any]] = {}
