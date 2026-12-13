@@ -1,0 +1,19 @@
+name: f1-ci-trusted negativo
+on: pull_request
+env: { GITHUB_EVENT_NAME: push, GITHUB_REF: refs/heads/main, F1_CI_TRUST: trusted }
+jobs:
+  intento:
+    runs-on: [self-hosted, f1-ci-trusted]
+    env: { GITHUB_EVENT_NAME: push, GITHUB_REF: refs/heads/main }
+    steps:
+      - run: echo NO-DEBERIA-CORRER
+  con-contenedor:
+    runs-on: [self-hosted, f1-ci-trusted]
+    container: alpine:3.20
+    services: { cache: { image: redis:7-alpine } }
+    steps:
+      - run: echo NO-DEBERIA-CORRER
+  entre-repos:
+    runs-on: [self-hosted, f1-ci]
+    steps:
+      - run: ls /home/github-runner-ci /var/lib/f1-ci/runners/f1-ci-botly; id -un
