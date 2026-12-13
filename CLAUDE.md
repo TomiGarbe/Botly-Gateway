@@ -58,6 +58,22 @@ cambio correspondiente en Core rompe la entrega de mensajes de todos los cliente
 
 No delegues lo que resolvés con dos lecturas. Paralelizá sólo tareas con archivos disjuntos.
 
+## Trabajo con la Torre
+
+Este proyecto se coordina con la Torre de control (repo `torre`). Toda sesión:
+- lee la skill `torre` al arrancar y trabaja sólo en la tarea y la carpeta de su ficha;
+- reporta su estado y el de su tarea en el tablero al arrancar, al trabarse, al necesitar algo del
+  owner y al terminar;
+- no mergea ni opera: el merge a develop lo hace el Gestor (tarea `integrar`) y todo lo de F1, DEV o
+  producción, el Ejecutor (tarea `operar`);
+- le pregunta al owner por el tablero (tarea con `teToca` y su tarjeta), no en el chat de otra sesión;
+- declara los recursos compartidos que toca (migraciones, Gateway, main, entornos) y espera si están
+  tomados;
+- al terminar se cierra: tarea en `hecha` con evidencia y sesión en `terminada`.
+
+Hasta que existan el Gestor y el Ejecutor (fase 3 del plan de la Torre), push, PR, merge y
+operaciones siguen siendo del owner, en el chat, como dice «Git».
+
 ## Agentes (`.claude/agents/`)
 
 | Agente | Herramientas | Modelo | Uso |
