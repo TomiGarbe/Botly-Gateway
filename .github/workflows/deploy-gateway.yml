@@ -24,9 +24,10 @@ concurrency:
 jobs:
   test:
     name: Tests del Gateway
-    # Runner de tests de confianza (deploy/f1/ci-runner/README.md): otro usuario que el de los PR,
-    # sin secretos, y cada paso en un contenedor descartable con su propio Postgres efímero en
-    # 127.0.0.1:15432. Su hook rechaza todo lo que no sea push o workflow_dispatch de main/develop.
+    # Runner de tests de confianza del Gateway (deploy/f1/ci-runner/README.md): usuario propio,
+    # distinto del de los PR y de los de Botly, sin secretos, y cada paso en un contenedor descartable
+    # con su propio Postgres efímero en 127.0.0.1:15432. Su hook rechaza todo lo que no sea push o
+    # workflow_dispatch de main de este repo: un dispatch desde otra rama falla en Set up runner.
     # Mismos pasos que el job gateway de test-pr.yml. La primera vez arma el venv con la conexión
     # lenta de F1: de ahí el timeout.
     runs-on: [self-hosted, f1-ci-trusted]
@@ -56,7 +57,7 @@ jobs:
 
   deploy:
     name: Deploy en F1
-    # Sólo main: un workflow_dispatch desde develop pasa los tests, pero no se despliega.
+    # Sólo main. El hook del runner de tests ya frena cualquier otra rama; esto es una segunda barrera.
     if: github.ref == 'refs/heads/main'
     needs: test
     runs-on: [self-hosted, f1-botly-gateway]

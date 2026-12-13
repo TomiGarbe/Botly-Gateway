@@ -1,9 +1,9 @@
 # CI del Gateway en los runners aislados de F1
 
-Los tests y el build del frontend corren en F1, en los mismos runners aislados que Botly Core:
-`f1-ci` (PR) y `f1-ci-trusted` (push y `workflow_dispatch` de `main`/`develop`). El diseño, la
-instalación, la verificación y la vuelta atrás están en `deploy/f1/ci-runner/README.md` de
-**TomiGarbe/Botly** (PR #177). Acá sólo está lo propio del Gateway.
+Los tests y el build del frontend de los PR corren en F1, en runners aislados como los de Botly Core
+pero con usuarios propios: `f1-ci` (PR) y `f1-ci-trusted` (push y `workflow_dispatch` de `main`).
+El diseño, la instalación, la verificación y la vuelta atrás están en `deploy/f1/ci-runner/README.md`
+de **TomiGarbe/Botly** (PR #177 y PR #180, sección «Gateway»). Acá sólo está lo propio del Gateway.
 
 ## Qué corre dónde
 
@@ -26,29 +26,35 @@ instalación, la verificación y la vuelta atrás están en `deploy/f1/ci-runner
 
 ## Runners
 
-Un runner por nivel registrado para este repo, con las etiquetas `f1-ci` y `f1-ci-trusted`: los
-workflows no cambian según en qué usuario corran. El instalador de Botly ya sabe registrarlos
-(desde su `SRC` preparado):
+El Gateway tiene sus propios usuarios, separados de los de Botly: Botly es privado y este repo es
+público, y un job puede leer todo lo de su usuario (workspace, credenciales del runner, caché).
+Lo instala `install-ci-runner.sh` de TomiGarbe/Botly desde b9d6626c (PR #180), con `--repo gateway`:
+
+| Usuario | Runner en GitHub | Etiqueta | Corre |
+|---|---|---|---|
+| `github-runner-gw` | `f1-ci-gateway` | `f1-ci` | PR |
+| `github-runner-gw-trusted` | `f1-ci-trusted-gateway` | `f1-ci-trusted` | sólo push o `workflow_dispatch` de `main` de este repo (su hook rechaza todo lo demás, también `develop`) |
+
+Cada uno tiene disco propio de 10 GiB, Docker rootless, un slice de 1280 MiB, contenedores de
+1024 MiB, `/tmp` y `/var/tmp` propios en memoria (512 y 128 MiB) y `OOMScoreAdjust=500`. Los
+workflows sólo usan `$RUNNER_TEMP`. La imagen `botly-ci` es la misma que la de Botly, y el candado
+de CI es común: un job de CI a la vez en F1.
+
+Como root en la WSL, con el `SRC` de ese commit (el detalle, la verificación y la prueba negativa
+están en el README de Botly):
 
 ```bash
+bash "$SRC/install-ci-runner.sh" --prepare "$SRC" --repo gateway
 bash "$SRC/install-ci-runner.sh" --register trusted TomiGarbe/Botly-Gateway gateway --runner-from /opt/actions-runner-botly-dev
 bash "$SRC/install-ci-runner.sh" --register pr TomiGarbe/Botly-Gateway gateway --runner-from /opt/actions-runner-botly-dev
 ```
 
-**No registrarlos así sin decisión del owner.** Con el instalador actual quedarían en los mismos
-usuarios que los de Botly (`github-runner-ci`, `github-runner-ci-trusted`). Un job corre como ese
-usuario y puede leer todo lo suyo: el workspace del otro repo (`/home/<usuario>/work-botly`), las
-credenciales de su runner (`/var/lib/f1-ci/runners/*`, legibles por el grupo del usuario) y el
-volumen de caché. Botly es privado y este repo es público, así que un PR del Gateway que llegue a
-correr podría leer código de Botly o hacerse pasar por su runner. Lo seguro es un usuario por repo y
-nivel, lo que requiere un cambio en el instalador de Botly.
-
 Orden de puesta en marcha:
 
-1. Política de forks (abajo).
-2. Usuarios decididos por el owner y runners registrados.
-3. Prueba negativa de `f1-ci-trusted` en este repo, como en el README de Botly.
-4. Merge de los workflows. Si se mergean antes, los jobs de `main` quedan en cola sin runner y no
+1. Política de forks (abajo). Ya está en `all_external_contributors`.
+2. Instalador de Botly integrado, `--prepare --repo gateway` y los dos `--register`.
+3. Prueba negativa de `f1-ci-trusted` en este repo: un PR no puede correr en él.
+4. Merge de estos workflows. Si se mergean antes, los jobs de `main` quedan en cola sin runner y no
    hay deploy.
 
 ## El repo es público
@@ -65,16 +71,11 @@ rechace otros eventos, y un PR que corra puede pedirlo con su propio `runs-on`.
 ## Vuelta atrás
 
 1. Revertir el PR que trajo estos workflows (o volver `runs-on` a `ubuntu-latest`).
-2. Desregistrar sólo los runners del Gateway, como root en la WSL (no toca los de Botly):
+2. Quitar sólo lo del Gateway (runners, usuarios, discos, Docker y saltos del firewall), como root
+   en la WSL. No toca Botly:
 
    ```bash
-   for d in /var/lib/f1-ci/runners/f1-ci-gateway /var/lib/f1-ci/runners/f1-ci-trusted-gateway; do
-     [ -f "$d/.service" ] || continue
-     u=$(cat "$d/.service")
-     (cd "$d" && ./svc.sh stop; ./svc.sh uninstall)
-     rm -rf "/etc/systemd/system/$u.d" "$d"
-   done
-   systemctl daemon-reload
+   bash "$SRC/install-ci-runner.sh" --remove --repo gateway
    ```
 
 3. Borrar `f1-ci-gateway` y `f1-ci-trusted-gateway`, que quedan *Offline*, en *Settings → Actions →
