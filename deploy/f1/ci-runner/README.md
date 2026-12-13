@@ -12,8 +12,8 @@ de **TomiGarbe/Botly** (PR #177 y PR #180, sección «Gateway»). Acá sólo est
 | `test-pr.yml` | `gateway`, `frontend` | `f1-ci` (PR a `develop`) |
 | `deploy-gateway.yml` | `test` | `f1-ci-trusted` (push a `main` o a mano desde `main`) |
 | `deploy-gateway.yml` | `deploy` | `f1-botly-gateway` (sin cambios; sólo desde `main`) |
-| `azure-static-web-apps-*.yml` | `build` | `f1-ci` en PR a `main`; **GitHub** en push a `main` (lo que va a producción no se arma en un runner persistente) |
-| `azure-static-web-apps-*.yml` | `deploy`, `close_pull_request_job` | **GitHub** (`ubuntu-latest`), con el token de Azure |
+| `azure-static-web-apps-*.yml` | `build` | `f1-ci` en PR a `main`; `f1-ci-trusted` en push a `main` (el hook de ese runner rechaza todo lo demás) |
+| `azure-static-web-apps-*.yml` | `deploy` | `f1-botly-gateway` (`f1-gateway`), sólo push a `main`, con el token de Azure en el environment `production` (`deploy/f1/README.md`, «Panel en Azure»). Sin vista previa de PR |
 
 - Ningún job de `f1-ci*` usa `secrets.*` ni environments; el checkout va con
   `persist-credentials: false`.

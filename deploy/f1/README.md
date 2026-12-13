@@ -7,7 +7,8 @@ desde F1 hacia GitHub; no se publican puertos del runner ni se guardan claves
 SSH del servidor en el repositorio.
 
 El frontend conserva su workflow independiente de Azure Static Web Apps. Este
-pipeline no lo construye ni lo despliega.
+pipeline no lo construye ni lo despliega; ese workflow se publica desde F1, en
+el mismo runner (ver «Panel en Azure»).
 
 ## Triggers y tests
 
@@ -90,20 +91,30 @@ la WSL de produccion por SSH (ajustar usuario, host y clave):
 $key = Join-Path $env:USERPROFILE '.ssh\claude-migracion-server'
 $hostName = 'crist@100.82.151.84'
 ssh -i $key $hostName "wsl -d Ubuntu-24.04 -u root -- mkdir -p /mnt/c/srv/_bootstrap/gateway"
-scp -i $key deploy\f1\botly-deploy-gateway.sh deploy\f1\install-runner.sh deploy\f1\README.md "${hostName}:C:/srv/_bootstrap/gateway/"
+scp -i $key deploy\f1\botly-deploy-gateway.sh deploy\f1\install-runner.sh deploy\f1\runner-job-started-gateway.sh deploy\f1\README.md "${hostName}:C:/srv/_bootstrap/gateway/"
 ssh -t -i $key $hostName "wsl -d Ubuntu-24.04 -u root -- bash /mnt/c/srv/_bootstrap/gateway/install-runner.sh"
 ```
 
 El instalador solicita el token sin eco y no lo persiste. Crea/reutiliza el
-usuario sin privilegios `github-runner`, instala el runner en
+usuario sin privilegios `github-runner-gw` (propio del Gateway: `github-runner`
+es el de Botly y tiene sudo para `botly-deploy-backend`), instala el runner en
 `/opt/actions-runner-gateway`, lo registra como `f1-gateway` con label
-`f1-botly-gateway` e instala su propio servicio systemd. No altera el runner de
-Botly que vive en `/opt/actions-runner`.
+`f1-botly-gateway`, instala su hook de job (ver «Hook del runner») e instala su
+propio servicio systemd. No altera el runner de Botly que vive en
+`/opt/actions-runner`.
 
 Si el Gateway ya esta registrado, volver a correr `install-runner.sh` actualiza
-solamente `/usr/local/sbin/botly-deploy-gateway` y su sudoers. Los cambios al
+solamente `/usr/local/sbin/botly-deploy-gateway`, su sudoers y el hook (y
+reinicia el runner si el hook es nuevo y no hay un job en curso). Los cambios al
 script versionado **no** actualizan la copia root por medio del workflow; esa
 reinstalacion manual es deliberada.
+
+> **Mover `f1-gateway` de `github-runner` a `github-runner-gw` no lo hace el
+> instalador**: es una operacion del Ejecutor en F1 (tarea
+> `operar-f1-gateway-usuario-propio`: usuario nuevo, `chown` de
+> `/opt/actions-runner-gateway`, servicio, baja del sudo viejo). Mientras el
+> runner siga siendo de `github-runner`, no correr este instalador con
+> `RUNNER_USER=github-runner-gw`: no puede leer ni escribir el `.env` del runner.
 
 ## Configurar el environment
 
@@ -112,6 +123,69 @@ En *Settings -> Environments*, crear o abrir `production`, agregar los
 El job muestra como URL `https://gateway-server.botly.com.ar` y espera la
 aprobacion antes de ocupar el runner F1.
 
+## Panel en Azure
+
+El workflow `.github/workflows/azure-static-web-apps-proud-dune-0da0d830f.yml` publica el panel
+(`frontend/`) en Azure Static Web Apps **sin ningun job en runners de GitHub** (la cuenta rechaza
+los de `ubuntu-latest` por un pago). Es el mismo patron que el panel de Botly (`deploy/f1/README.md`
+de TomiGarbe/Botly, «Panel en Azure»):
+
+| Job | Runner | Evento | Secretos |
+|---|---|---|---|
+| `build` | `f1-ci` (PR) / `f1-ci-trusted` (push a `main`) | PR y push | ninguno |
+| `deploy` | `f1-botly-gateway` (`f1-gateway`, usuario `github-runner-gw`) | solo push a `main` | token de SWA |
+
+- El build sube el artefacto `gateway-frontend-release` (solo estaticos, con
+  `staticwebapp.config.json`). El job `deploy` lo baja con `actions/download-artifact` fijada por SHA
+  y publica con el binario oficial `StaticSitesClient` (el que usan la accion de Azure y la CLI de
+  SWA), sin Docker, npm ni descargas en el job.
+- El binario lo instala root, una sola vez para los dos repos, en `/usr/local/lib/botly-swa/` con
+  `deploy/f1/install-swa-client.sh` de TomiGarbe/Botly. El job comprueba que sea de root, no
+  escribible por otros, y su SHA-256 (`SWA_CLIENT_SHA256`, el mismo que fija el workflow del Core).
+- El token entra solo al paso que publica, por el entorno del proceso (no por argumentos ni a disco)
+  y sin `DEPLOYMENT_ENVIRONMENT`, que publicaria en un entorno de vista previa.
+- **No hay vista previa de PR** y se elimino `close_pull_request_job`: ningun codigo de un PR puede
+  ver el token. En un PR solo corre `build` (tests y build en `f1-ci`). Los entornos de vista previa
+  que Azure ya tenga abiertos de PR anteriores no se cierran solos: borrarlos en el portal de Azure.
+
+### Token de Azure (pasos del owner)
+
+`AZURE_STATIC_WEB_APPS_API_TOKEN_PROUD_DUNE_0DA0D830F` hoy es un secreto del **repositorio**: lo lee
+cualquier rama del repo (que es publico) y lo veian los previews de PR. Para que el deploy sea seguro:
+
+1. *Settings -> Environments -> `production`*: *Deployment branches and tags* = solo `main`.
+2. Rotar el token en Azure (el actual hay que dar por expuesto).
+3. Cargar el token nuevo como secreto del **environment `production`**.
+4. Borrar el secreto del repositorio.
+
+Mientras el secreto siga en el repo, el workflow funciona pero no esta protegido: no mergear a `main`
+sin hacerlo. Cuando el secreto esta solo en el environment, el job `deploy` lo recibe unicamente si
+el environment `production` lo permite para `main`; como ese environment pide *Required reviewers*
+(ver «Configurar el environment»), cada deploy del panel espera tambien esa aprobacion.
+
+## Hook del runner
+
+`f1-gateway` solo debe tomar `push` o `workflow_dispatch` de `main` de `TomiGarbe/Botly-Gateway`. Un
+PR de una rama del repo puede pedir `runs-on: f1-botly-gateway` en su propio YAML, y ese runner tiene
+sudo para `botly-deploy-gateway` y recibe los secretos del environment `production`.
+
+- `deploy/f1/runner-job-started-gateway.sh` es el hook `ACTIONS_RUNNER_HOOK_JOB_STARTED`: sale con
+  error si no es `TomiGarbe/Botly-Gateway`, evento `push`/`workflow_dispatch` y `refs/heads/main`
+  (GitHub ignora las asignaciones a `GITHUB_*` desde el YAML).
+- `install-runner.sh` lo instala como root en `/usr/local/lib/botly-runner/job-started-gateway.sh`
+  (otra ruta que la del hook de Botly) y deja una sola linea `ACTIONS_RUNNER_HOOK_JOB_STARTED=...` en
+  el `.env` de `/opt/actions-runner-gateway`, que el usuario del runner lee y escribe.
+- El job `deploy` comprueba que `ACTIONS_RUNNER_HOOK_JOB_STARTED` apunte a esa ruta. Eso prueba la
+  configuracion, no que el hook corra: la prueba es la negativa de abajo.
+
+### Verificacion del hook (prueba negativa)
+
+Con el hook instalado y el runner reiniciado, en un PR **de una rama de este repo** agregar un
+workflow temporal con `on: pull_request`, `runs-on: [self-hosted, f1-botly-gateway]` y un paso que
+corra `id`. Tiene que fallar en *Set up job* con «f1-gateway solo corre push o workflow_dispatch de
+main», sin ejecutar el paso. Repetir con `env: BASH_ENV: /tmp/x`, `SHELLOPTS` y `PS4` en el job: el
+hook corre antes y los ignora. Cerrar el PR sin mergear. Esta prueba necesita el runner ocioso.
+
 ## Verificacion operativa
 
 Dentro de `Ubuntu-24.04`:
@@ -119,7 +193,7 @@ Dentro de `Ubuntu-24.04`:
 ```bash
 systemctl list-units 'actions.runner.TomiGarbe-Botly-Gateway.*'
 systemctl status 'actions.runner.TomiGarbe-Botly-Gateway.*'
-sudo -u github-runner sudo -n -l
+sudo -u github-runner-gw sudo -n -l
 cd /srv/botly/compose
 docker compose ps gateway
 docker inspect --format '{{.Name}} {{.Config.Image}} {{index .Config.Labels "org.opencontainers.image.revision"}}' botly-gateway-1
