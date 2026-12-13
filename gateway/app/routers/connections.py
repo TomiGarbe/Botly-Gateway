@@ -472,7 +472,16 @@ async def disconnect_instagram(connection_id: str, request: Request):
                     binding_id=binding["bindingId"],
                 )
             except CoreControlPlaneError as exc:
-                raise _core_control_plane_http_error(exc)
+                # 404: Core no longer has the binding. 403: the business was deleted, and its
+                # Gateway tenant with it. Either way there is nothing left to revoke in Core,
+                # and the connection must still be disconnected here.
+                if exc.status_code not in {403, 404}:
+                    raise _core_control_plane_http_error(exc)
+                logger.warning(
+                    "instagram_core_binding_already_gone",
+                    connection_id=connection_id,
+                    status_code=exc.status_code,
+                )
         return _service.disconnect_instagram_connection(connection_id).public_dict()
     except ConnectionNotFoundError:
         raise HTTPException(status_code=404, detail="Connection not found")

@@ -1,0 +1,85 @@
+name: Tests de PR
+
+# Cada PR a develop recibe sus checks. Sólo tests, en el runner aislado f1-ci
+# (deploy/f1/ci-runner/README.md): cada paso corre en un contenedor descartable con topes de CPU y
+# memoria, sin secretos y sin acceso a producción ni a DEV. Nunca usar secretos, environments ni el
+# runner de deploy (f1-botly-gateway) acá.
+#
+# Sin `paths:` en el disparador: un PR fuera de esas rutas no tendría ningún check. Cada job mira
+# las rutas que cambió el PR y, si no le tocan, termina en verde sin correr nada.
+on:
+  pull_request:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # Mismos pasos que el job test de deploy-gateway.yml.
+  gateway:
+    name: Tests del Gateway
+    runs-on: [self-hosted, f1-ci]
+    timeout-minutes: 60
+    steps:
+      # El merge commit del PR y sus padres: HEAD^1 es develop.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Ver si el PR toca el Gateway
+        id: rutas
+        run: |
+          set -euo pipefail
+          git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/rutas.txt"
+          if grep -E '^gateway/|^deploy/f1/ci-runner/|^\.github/workflows/' "$RUNNER_TEMP/rutas.txt"; then
+            echo 'toca=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'toca=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Pytest
+        if: steps.rutas.outputs.toca == 'true'
+        working-directory: gateway
+        env:
+          DEBUG: "false"
+          GATEWAY_API_KEY: ci-only-gateway-key
+          EVOLUTION_API_KEY: ci-only-evolution-key
+          GATEWAY_TEST_DATABASE_URL: postgresql://botly:ci-only-postgres@127.0.0.1:15432/gateway_test
+        # -u/-vv dejan ver el test en curso; faulthandler vuelca las pilas si algo se cuelga.
+        run: >-
+          bash ../deploy/f1/ci-runner/ci-run.sh --postgres gateway_test
+          --venv "requirements.txt requirements-dev.txt"
+          --env DEBUG --env GATEWAY_API_KEY --env EVOLUTION_API_KEY --env GATEWAY_TEST_DATABASE_URL
+          -- bash -ec 'mkdir -p /var/lib/botly; python -u -X faulthandler -m pytest -vv -rs -o faulthandler_timeout=180'
+
+  frontend:
+    name: Tests y build del frontend
+    runs-on: [self-hosted, f1-ci]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Ver si el PR toca el frontend
+        id: rutas
+        run: |
+          set -euo pipefail
+          git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/rutas.txt"
+          if grep -E '^frontend/|^deploy/f1/ci-runner/|^\.github/workflows/' "$RUNNER_TEMP/rutas.txt"; then
+            echo 'toca=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'toca=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: npm ci, test y build
+        if: steps.rutas.outputs.toca == 'true'
+        working-directory: frontend
+        env:
+          VITE_GATEWAY_URL: https://gateway-server.botly.com.ar
+          VITE_PUBLIC_APP_URL: https://gateway.botly.com.ar
+        run: >-
+          bash ../deploy/f1/ci-runner/ci-run.sh --env VITE_GATEWAY_URL --env VITE_PUBLIC_APP_URL
+          -- bash -ec 'npm ci; npm test -- --maxWorkers=2; npm run build'
