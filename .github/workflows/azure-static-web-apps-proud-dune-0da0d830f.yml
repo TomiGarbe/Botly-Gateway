@@ -26,7 +26,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: npm ci, test y build
+      # PR (runner f1-ci): el paso pasa por ci-run.sh, que exige la imagen botly-ci de F1.
+      - name: npm ci, test y build (PR, en F1)
+        if: github.event_name == 'pull_request'
         working-directory: frontend
         env:
           # Sin estas variables el bundle queda con el fallback http://localhost:9000
@@ -36,6 +38,26 @@ jobs:
         run: >-
           bash ../deploy/f1/ci-runner/ci-run.sh --env VITE_GATEWAY_URL --env VITE_PUBLIC_APP_URL
           -- bash -ec 'npm ci; npm test -- --maxWorkers=2; npm run build'
+      # Push a main (ubuntu-latest, sin /etc/f1-ci/image): ci-run.sh no existe en ese runner, así que
+      # el mismo npm ci, test y build corre directo en la VM de GitHub.
+      - name: Node 22 (push)
+        if: github.event_name == 'push'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: npm ci, test y build (push, en GitHub)
+        if: github.event_name == 'push'
+        working-directory: frontend
+        env:
+          VITE_GATEWAY_URL: https://gateway-server.botly.com.ar
+          VITE_PUBLIC_APP_URL: https://gateway.botly.com.ar
+        run: |
+          set -euo pipefail
+          npm ci
+          npm test
+          npm run build
       # La configuración de SWA (rutas, headers) está en frontend/, fuera de dist: va con el build.
       - name: Preparar artefacto
         run: |
