@@ -4,12 +4,14 @@
 # Tambien sirve para actualizar: si el runner ya esta registrado, reinstala el script de deploy, el
 # sudoers y el hook que limita el runner a main (y lo reinicia si el hook es nuevo).
 #
-# RUNNER_USER es un usuario propio del Gateway, distinto de github-runner (el del runner de Botly): ese
-# tiene sudo para botly-deploy-backend y un job de este repo no debe poder llegar a el.
+# RUNNER_USER es un usuario propio del runner de deploy del Gateway. No es github-runner (el del runner
+# de Botly, con sudo para botly-deploy-backend) ni github-runner-gw / github-runner-gw-trusted (los
+# runners de CI f1-ci y f1-ci-trusted del Gateway, que corren codigo de PR/main en contenedores):
+# compartir usuario con cualquiera de ellos daria a un job acceso al sudo y al token del deploy.
 set -euo pipefail
 
 REPO_URL="https://github.com/TomiGarbe/Botly-Gateway"
-RUNNER_USER=github-runner-gw
+RUNNER_USER=github-runner-gw-deploy
 RUNNER_HOME=/opt/actions-runner-gateway
 RUNNER_NAME=f1-gateway
 RUNNER_LABELS=f1-botly-gateway
@@ -22,6 +24,11 @@ HOOK_LINE="ACTIONS_RUNNER_HOOK_JOB_STARTED=$HOOK_BIN"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 [ "$(id -u)" -eq 0 ] || { echo "Correr como root dentro de Ubuntu-24.04." >&2; exit 1; }
+case "$RUNNER_USER" in
+  github-runner|github-runner-gw|github-runner-gw-trusted)
+    echo "RUNNER_USER=$RUNNER_USER es el usuario de otro runner (Botly o CI del Gateway): el runner de deploy necesita uno propio." >&2
+    exit 1 ;;
+esac
 [ -f "$HERE/botly-deploy-gateway.sh" ] || { echo "Falta botly-deploy-gateway.sh junto al instalador." >&2; exit 1; }
 [ -f "$HERE/runner-job-started-gateway.sh" ] || { echo "Falta runner-job-started-gateway.sh junto al instalador." >&2; exit 1; }
 

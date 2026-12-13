@@ -58,8 +58,8 @@ jobs:
           retention-days: 7
 
   # Publicación en el runner de deploy f1-gateway (deploy/f1/README.md, «Panel en Azure»), no en f1-ci
-  # ni f1-ci-trusted: esos corren npm y código de PR/develop, y nunca reciben secretos.
-  # - f1-gateway corre como github-runner-gw, sin Docker ni npm en este job, y su hook sólo acepta
+  # ni f1-ci-trusted: esos corren npm (f1-ci, además, código de PR) y nunca reciben secretos.
+  # - f1-gateway corre como github-runner-gw-deploy, sin Docker ni npm en este job, y su hook sólo acepta
   #   push o workflow_dispatch de main de este repo (deploy/f1/runner-job-started-gateway.sh).
   # - Publica el cliente oficial de Azure (StaticSitesClient, el mismo que usan la acción
   #   Azure/static-web-apps-deploy y la CLI de SWA), instalado por root en F1 para el Core

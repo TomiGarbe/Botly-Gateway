@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Hook ACTIONS_RUNNER_HOOK_JOB_STARTED del runner de deploy f1-gateway (usuario github-runner-gw).
+# Hook ACTIONS_RUNNER_HOOK_JOB_STARTED del runner de deploy f1-gateway (usuario github-runner-gw-deploy).
 #
 # Lo instala install-runner.sh como root en /usr/local/lib/botly-runner/job-started-gateway.sh y el
-# runner lo lee de su .env. Corre como github-runner-gw antes del primer paso de cada job; si sale con
+# runner lo lee de su .env. Corre como github-runner-gw-deploy antes del primer paso de cada job; si sale con
 # error, el job falla en «Set up job» sin ejecutar nada.
 #
 # El YAML de un PR puede pedir runs-on: f1-botly-gateway. Este runner tiene sudo para el script de

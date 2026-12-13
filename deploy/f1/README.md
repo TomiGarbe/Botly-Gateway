@@ -96,8 +96,9 @@ ssh -t -i $key $hostName "wsl -d Ubuntu-24.04 -u root -- bash /mnt/c/srv/_bootst
 ```
 
 El instalador solicita el token sin eco y no lo persiste. Crea/reutiliza el
-usuario sin privilegios `github-runner-gw` (propio del Gateway: `github-runner`
-es el de Botly y tiene sudo para `botly-deploy-backend`), instala el runner en
+usuario sin privilegios `github-runner-gw-deploy` (propio del runner de deploy:
+`github-runner` es el de Botly y tiene sudo para `botly-deploy-backend`, y
+`github-runner-gw` es el del runner de CI de PR `f1-ci-gateway`), instala el runner en
 `/opt/actions-runner-gateway`, lo registra como `f1-gateway` con label
 `f1-botly-gateway`, instala su hook de job (ver «Hook del runner») e instala su
 propio servicio systemd. No altera el runner de Botly que vive en
@@ -109,12 +110,12 @@ reinicia el runner si el hook es nuevo y no hay un job en curso). Los cambios al
 script versionado **no** actualizan la copia root por medio del workflow; esa
 reinstalacion manual es deliberada.
 
-> **Mover `f1-gateway` de `github-runner` a `github-runner-gw` no lo hace el
+> **Mover `f1-gateway` de `github-runner` a `github-runner-gw-deploy` no lo hace el
 > instalador**: es una operacion del Ejecutor en F1 (tarea
 > `operar-f1-gateway-usuario-propio`: usuario nuevo, `chown` de
 > `/opt/actions-runner-gateway`, servicio, baja del sudo viejo). Mientras el
 > runner siga siendo de `github-runner`, no correr este instalador con
-> `RUNNER_USER=github-runner-gw`: no puede leer ni escribir el `.env` del runner.
+> `RUNNER_USER=github-runner-gw-deploy`: no puede leer ni escribir el `.env` del runner.
 
 ## Configurar el environment
 
@@ -133,7 +134,7 @@ de TomiGarbe/Botly, «Panel en Azure»):
 | Job | Runner | Evento | Secretos |
 |---|---|---|---|
 | `build` | `f1-ci` (PR) / `f1-ci-trusted` (push a `main`) | PR y push | ninguno |
-| `deploy` | `f1-botly-gateway` (`f1-gateway`, usuario `github-runner-gw`) | solo push a `main` | token de SWA |
+| `deploy` | `f1-botly-gateway` (`f1-gateway`, usuario `github-runner-gw-deploy`) | solo push a `main` | token de SWA |
 
 - El build sube el artefacto `gateway-frontend-release` (solo estaticos, con
   `staticwebapp.config.json`). El job `deploy` lo baja con `actions/download-artifact` fijada por SHA
@@ -158,8 +159,9 @@ cualquier rama del repo (que es publico) y lo veian los previews de PR. Para que
 3. Cargar el token nuevo como secreto del **environment `production`**.
 4. Borrar el secreto del repositorio.
 
-Mientras el secreto siga en el repo, el workflow funciona pero no esta protegido: no mergear a `main`
-sin hacerlo. Cuando el secreto esta solo en el environment, el job `deploy` lo recibe unicamente si
+El token **ya esta expuesto hoy**, con o sin este workflow: mientras el secreto siga en el repo, un
+workflow en cualquier rama puede leerlo. Hacer estos pasos cuanto antes, y en cualquier caso antes de
+mergear a `main`. Cuando el secreto esta solo en el environment, el job `deploy` lo recibe unicamente si
 el environment `production` lo permite para `main`; como ese environment pide *Required reviewers*
 (ver «Configurar el environment»), cada deploy del panel espera tambien esa aprobacion.
 
@@ -193,7 +195,7 @@ Dentro de `Ubuntu-24.04`:
 ```bash
 systemctl list-units 'actions.runner.TomiGarbe-Botly-Gateway.*'
 systemctl status 'actions.runner.TomiGarbe-Botly-Gateway.*'
-sudo -u github-runner-gw sudo -n -l
+sudo -u github-runner-gw-deploy sudo -n -l
 cd /srv/botly/compose
 docker compose ps gateway
 docker inspect --format '{{.Name}} {{.Config.Image}} {{index .Config.Labels "org.opencontainers.image.revision"}}' botly-gateway-1
@@ -206,8 +208,10 @@ OCI.
 
 ## Rollback manual
 
-La opcion preferida es ejecutar manualmente el workflow seleccionando el ref
-anterior: vuelve a pasar tests y genera un artefacto trazable. Si el pipeline no
+La opcion preferida es un `git revert` del cambio en `main`: el push vuelve a
+pasar tests y genera un artefacto trazable. Ejecutar el workflow a mano desde
+otra rama ya no sirve: el hook del runner de tests (`f1-ci-trusted`) solo acepta
+`main`. Si el pipeline no
 esta disponible, un operador root puede restaurar un par backup/tag coincidente
 bajo el mismo lock (reemplazar los placeholders y verificar las rutas antes):
 

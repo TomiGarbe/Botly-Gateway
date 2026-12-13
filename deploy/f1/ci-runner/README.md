@@ -65,8 +65,9 @@ contributors* (API: `approval_policy: all_external_contributors`), y no aprobar 
 de un fork: aprobarla es correr su código en F1, en el usuario de PR. Tiene que estar así **antes**
 de registrar los runners.
 
-Esto ya hace falta hoy, sin estos runners: el runner de deploy `f1-botly-gateway` no tiene un hook que
-rechace otros eventos, y un PR que corra puede pedirlo con su propio `runs-on`.
+Esto ya hace falta hoy, sin estos runners: un PR que corra puede pedir el runner de deploy
+`f1-botly-gateway` con su propio `runs-on`. Lo frena el hook `deploy/f1/runner-job-started-gateway.sh`
+(`deploy/f1/README.md`, «Hook del runner»), una vez instalado en F1; mientras no lo esté, no.
 
 ## Vuelta atrás
 
