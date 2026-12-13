@@ -15,8 +15,10 @@ on:
 permissions:
   contents: read
 
+# Sólo main comparte el grupo: un workflow_dispatch desde otra rama (tests sin deploy) no puede
+# desplazar un deploy de main que esté esperando.
 concurrency:
-  group: deploy-gateway-f1
+  group: ${{ github.ref == 'refs/heads/main' && 'deploy-gateway-f1' || format('deploy-gateway-test-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
@@ -50,7 +52,7 @@ jobs:
           bash ../deploy/f1/ci-runner/ci-run.sh --postgres gateway_test
           --venv "requirements.txt requirements-dev.txt"
           --env DEBUG --env GATEWAY_API_KEY --env EVOLUTION_API_KEY --env GATEWAY_TEST_DATABASE_URL
-          -- bash -ec 'mkdir -p /var/lib/botly; python -u -X faulthandler -m pytest -vv -o faulthandler_timeout=180'
+          -- bash -ec 'mkdir -p /var/lib/botly; python -u -X faulthandler -m pytest -vv -rs -o faulthandler_timeout=180'
 
   deploy:
     name: Deploy en F1
@@ -67,6 +69,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false # git archive no necesita el token
 
       - name: Empaquetar gateway/ del commit
         run: git archive --format=tar -o "$RUNNER_TEMP/release.tar" "$GITHUB_SHA:gateway"

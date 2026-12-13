@@ -12,7 +12,7 @@ instalación, la verificación y la vuelta atrás están en `deploy/f1/ci-runner
 | `test-pr.yml` | `gateway`, `frontend` | `f1-ci` (PR a `develop`) |
 | `deploy-gateway.yml` | `test` | `f1-ci-trusted` (push a `main` o a mano desde `main`) |
 | `deploy-gateway.yml` | `deploy` | `f1-botly-gateway` (sin cambios; sólo desde `main`) |
-| `azure-static-web-apps-*.yml` | `build` | `f1-ci` en PR a `main`; `f1-ci-trusted` en push a `main` |
+| `azure-static-web-apps-*.yml` | `build` | `f1-ci` en PR a `main`; **GitHub** en push a `main` (lo que va a producción no se arma en un runner persistente) |
 | `azure-static-web-apps-*.yml` | `deploy`, `close_pull_request_job` | **GitHub** (`ubuntu-latest`), con el token de Azure |
 
 - Ningún job de `f1-ci*` usa `secrets.*` ni environments; el checkout va con
@@ -26,16 +26,30 @@ instalación, la verificación y la vuelta atrás están en `deploy/f1/ci-runner
 
 ## Runners
 
-Mismos usuarios, discos, Docker rootless, firewall, imagen y candado que Botly: un runner más por
-nivel, registrado para este repo (desde el `SRC` del instalador de Botly ya preparado):
+Un runner por nivel registrado para este repo, con las etiquetas `f1-ci` y `f1-ci-trusted`: los
+workflows no cambian según en qué usuario corran. El instalador de Botly ya sabe registrarlos
+(desde su `SRC` preparado):
 
 ```bash
 bash "$SRC/install-ci-runner.sh" --register trusted TomiGarbe/Botly-Gateway gateway --runner-from /opt/actions-runner-botly-dev
 bash "$SRC/install-ci-runner.sh" --register pr TomiGarbe/Botly-Gateway gateway --runner-from /opt/actions-runner-botly-dev
 ```
 
-Quedan `f1-ci-trusted-gateway` y `f1-ci-gateway` en `/var/lib/f1-ci/runners/`, con su workspace en
-`/home/<usuario>/work-gateway`.
+**No registrarlos así sin decisión del owner.** Con el instalador actual quedarían en los mismos
+usuarios que los de Botly (`github-runner-ci`, `github-runner-ci-trusted`). Un job corre como ese
+usuario y puede leer todo lo suyo: el workspace del otro repo (`/home/<usuario>/work-botly`), las
+credenciales de su runner (`/var/lib/f1-ci/runners/*`, legibles por el grupo del usuario) y el
+volumen de caché. Botly es privado y este repo es público, así que un PR del Gateway que llegue a
+correr podría leer código de Botly o hacerse pasar por su runner. Lo seguro es un usuario por repo y
+nivel, lo que requiere un cambio en el instalador de Botly.
+
+Orden de puesta en marcha:
+
+1. Política de forks (abajo).
+2. Usuarios decididos por el owner y runners registrados.
+3. Prueba negativa de `f1-ci-trusted` en este repo, como en el README de Botly.
+4. Merge de los workflows. Si se mergean antes, los jobs de `main` quedan en cola sin runner y no
+   hay deploy.
 
 ## El repo es público
 
@@ -44,6 +58,9 @@ Actions → General → Fork pull request workflows → Require approval for all
 contributors* (API: `approval_policy: all_external_contributors`), y no aprobar nunca la ejecución
 de un fork: aprobarla es correr su código en F1, en el usuario de PR. Tiene que estar así **antes**
 de registrar los runners.
+
+Esto ya hace falta hoy, sin estos runners: el runner de deploy `f1-botly-gateway` no tiene un hook que
+rechace otros eventos, y un PR que corra puede pedirlo con su propio `runs-on`.
 
 ## Vuelta atrás
 

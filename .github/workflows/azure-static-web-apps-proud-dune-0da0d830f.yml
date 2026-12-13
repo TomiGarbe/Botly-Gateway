@@ -13,13 +13,14 @@ permissions:
   contents: read
 
 jobs:
-  # Tests y build en los runners aislados de F1 (deploy/f1/ci-runner/README.md), sin secretos y en un
-  # contenedor descartable: f1-ci para los PR, f1-ci-trusted (otro usuario) para el push a main, que
-  # es lo que se publica en producción.
+  # Tests y build sin secretos. Los PR, en el runner aislado f1-ci de F1 (deploy/f1/ci-runner/README.md),
+  # en un contenedor descartable. El push a main, lo que se publica en producción, en una VM efímera de
+  # GitHub: un runner persistente de F1 que también corre otras ramas podría alterar el bundle entre el
+  # build y el artefacto. El deploy necesita GitHub de todos modos.
   build:
     name: Build
     if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.action != 'closed')
-    runs-on: ${{ (github.event_name == 'pull_request' || github.ref != 'refs/heads/main') && fromJSON('["self-hosted","f1-ci"]') || fromJSON('["self-hosted","f1-ci-trusted"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","f1-ci"]') || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
