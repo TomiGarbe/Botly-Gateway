@@ -9,45 +9,74 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
-  build_and_deploy_job:
+  # Tests y build sin secretos. Los PR, en el runner aislado f1-ci de F1 (deploy/f1/ci-runner/README.md),
+  # en un contenedor descartable. El push a main, lo que se publica en producción, en una VM efímera de
+  # GitHub: un runner persistente de F1 que también corre otras ramas podría alterar el bundle entre el
+  # build y el artefacto. El deploy necesita GitHub de todos modos.
+  build:
+    name: Build
     if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.action != 'closed')
-    runs-on: ubuntu-latest
-    name: Build and Deploy Job
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","f1-ci"]') || 'ubuntu-latest' }}
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
         with:
-          submodules: true
-          lfs: false
-      - name: Node 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - name: Tests del frontend
+          persist-credentials: false
+      - name: npm ci, test y build
         working-directory: frontend
-        run: |
-          npm ci
-          npm test
-      - name: Build And Deploy
-        id: builddeploy
-        uses: Azure/static-web-apps-deploy@v1
         env:
           # Sin estas variables el bundle queda con el fallback http://localhost:9000
           # y el panel solo funciona si el navegador ya tiene botly_gateway_url en localStorage.
           VITE_GATEWAY_URL: https://gateway-server.botly.com.ar
           VITE_PUBLIC_APP_URL: https://gateway.botly.com.ar
+        run: >-
+          bash ../deploy/f1/ci-runner/ci-run.sh --env VITE_GATEWAY_URL --env VITE_PUBLIC_APP_URL
+          -- bash -ec 'npm ci; npm test -- --maxWorkers=2; npm run build'
+      # La configuración de SWA (rutas, headers) está en frontend/, fuera de dist: va con el build.
+      - name: Preparar artefacto
+        run: |
+          set -euo pipefail
+          test -f frontend/dist/index.html
+          rm -rf "$RUNNER_TEMP/frontend-release"
+          cp -R frontend/dist "$RUNNER_TEMP/frontend-release"
+          cp frontend/staticwebapp.config.json "$RUNNER_TEMP/frontend-release/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gateway-frontend-release
+          path: ${{ runner.temp }}/frontend-release
+          retention-days: 7
+
+  # El deploy sigue en GitHub: la acción de Azure es un contenedor y necesita el token de SWA, que
+  # nunca llega a f1-ci. Es un job corto, sin npm ni build. Los PR de forks no reciben el token: sin
+  # preview para ellos.
+  build_and_deploy_job:
+    name: Build and Deploy Job
+    needs: build
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write # comentario con la URL del preview en el PR
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: gateway-frontend-release
+          path: frontend-release
+      - name: Deploy
+        id: builddeploy
+        uses: Azure/static-web-apps-deploy@v1
         with:
           azure_static_web_apps_api_token: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN_PROUD_DUNE_0DA0D830F }}
           repo_token: ${{ secrets.GITHUB_TOKEN }} # Used for Github integrations (i.e. PR comments)
           action: "upload"
-          ###### Repository/Build Configurations - These values can be configured to match your app requirements. ######
-          # For more information regarding Static Web App workflow configurations, please visit: https://aka.ms/swaworkflowconfig
-          app_location: "./frontend" # App source code path
-          api_location: "" # Api source code path - optional
-          output_location: "dist" # Built app content directory - optional
-          ###### End of Repository/Build Configurations ######
+          app_location: frontend-release
+          api_location: ""
+          output_location: ""
+          skip_app_build: true
 
   close_pull_request_job:
     if: github.event_name == 'pull_request' && github.event.action == 'closed'
