@@ -82,4 +82,4 @@ jobs:
           VITE_PUBLIC_APP_URL: https://gateway.botly.com.ar
         run: >-
           bash ../deploy/f1/ci-runner/ci-run.sh --env VITE_GATEWAY_URL --env VITE_PUBLIC_APP_URL
-          -- bash -ec 'npm ci; npm test; npm run build'
+          -- bash -ec 'npm ci; npm test -- --maxWorkers=2; npm run build'
