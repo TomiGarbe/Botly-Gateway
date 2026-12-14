@@ -1,26 +1,33 @@
 name: Azure Static Web Apps CI/CD
 
+# Panel del Gateway (frontend/) en Azure Static Web Apps. Ningún job usa runners de GitHub: todo corre
+# en F1 (deploy/f1/README.md, «Panel en Azure»).
+# Nunca agregar pull_request_target ni workflow_run: el deploy corre en el runner de producción.
 on:
   push:
     branches:
       - main
   pull_request:
-    types: [opened, synchronize, reopened, closed]
+    types: [opened, synchronize, reopened]
     branches:
       - main
 
 permissions:
   contents: read
 
+# Sólo los push a main comparten el grupo (nunca se cancela un deploy en curso). Un PR arma sin deploy.
+concurrency:
+  group: ${{ github.event_name == 'push' && 'deploy-panel-azure-gateway' || format('panel-pr-{0}', github.run_id) }}
+  cancel-in-progress: false
+
 jobs:
-  # Tests y build sin secretos. Los PR, en el runner aislado f1-ci de F1 (deploy/f1/ci-runner/README.md),
-  # en un contenedor descartable. El push a main, lo que se publica en producción, en una VM efímera de
-  # GitHub: un runner persistente de F1 que también corre otras ramas podría alterar el bundle entre el
-  # build y el artefacto. El deploy necesita GitHub de todos modos.
+  # Tests y build sin secretos, en un contenedor descartable (deploy/f1/ci-runner/README.md). Un PR corre en
+  # el runner aislado f1-ci; el push a main, lo que se publica en producción, en f1-ci-trusted: otro
+  # usuario, y su hook rechaza todo lo que no sea push o workflow_dispatch de main de este repo. Un
+  # runner que también corriera PR podría alterar el bundle entre el build y el artefacto.
   build:
     name: Build
-    if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.action != 'closed')
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","f1-ci"]') || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","f1-ci"]') || fromJSON('["self-hosted","f1-ci-trusted"]') }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -50,42 +57,87 @@ jobs:
           path: ${{ runner.temp }}/frontend-release
           retention-days: 7
 
-  # El deploy sigue en GitHub: la acción de Azure es un contenedor y necesita el token de SWA, que
-  # nunca llega a f1-ci. Es un job corto, sin npm ni build. Los PR de forks no reciben el token: sin
-  # preview para ellos.
-  build_and_deploy_job:
-    name: Build and Deploy Job
+  # Publicación en el runner de deploy f1-gateway (deploy/f1/README.md, «Panel en Azure»), no en f1-ci
+  # ni f1-ci-trusted: esos corren npm (f1-ci, además, código de PR) y nunca reciben secretos.
+  # - f1-gateway corre como github-runner-gw-deploy, sin Docker ni npm en este job, y su hook sólo acepta
+  #   push o workflow_dispatch de main de este repo (deploy/f1/runner-job-started-gateway.sh).
+  # - Publica el cliente oficial de Azure (StaticSitesClient, el mismo que usan la acción
+  #   Azure/static-web-apps-deploy y la CLI de SWA), instalado por root en F1 para el Core
+  #   (deploy/f1/install-swa-client.sh de TomiGarbe/Botly) y comprobado contra el SHA-256 fijado acá.
+  #   No baja nada en el job: F1 baja a ~50 KB/s.
+  # - El token de SWA llega sólo al paso que publica, por el entorno del proceso: no va en argumentos
+  #   (visibles con ps) ni a disco. Tiene que ser secreto del environment production, restringido a
+  #   main, y no del repo: si no, cualquier rama lo lee (deploy/f1/README.md).
+  # - Lo que se sube es el artefacto estático del build; acá no se ejecuta nada del repo.
+  # - Sin vista previa de PR: ningún código de un PR puede ver el token.
+  deploy:
+    name: Deploy panel
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: build
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: write # comentario con la URL del preview en el PR
+    runs-on: [self-hosted, f1-botly-gateway]
+    environment:
+      name: production
+      url: https://gateway.botly.com.ar
+    timeout-minutes: 20
+    env:
+      SWA_CLIENT: /usr/local/lib/botly-swa/StaticSitesClient
+      # linux-x64 «stable» del manifiesto de Microsoft (https://aka.ms/swalocaldeploy), build
+      # a58ffd5ddfced557500b295844f2490acc313951. Cambiarlo es reinstalar el binario en F1 y subir
+      # el mismo SHA-256 en el workflow del Core.
+      SWA_CLIENT_SHA256: 0a3c8166b05fa427ed57386d9ba3d82d4f3f3e4f66fabc26c1f934fa705458fa
     steps:
-      - uses: actions/download-artifact@v4
+      - name: Limpiar restos de un job anterior
+        run: rm -rf "$RUNNER_TEMP/panel-release" "$RUNNER_TEMP/swa"
+
+      # Fijada por SHA (v4.3.0): corre con el mismo usuario que el paso que tiene el token.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: gateway-frontend-release
-          path: frontend-release
-      - name: Deploy
-        id: builddeploy
-        uses: Azure/static-web-apps-deploy@v1
-        with:
-          azure_static_web_apps_api_token: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN_PROUD_DUNE_0DA0D830F }}
-          repo_token: ${{ secrets.GITHUB_TOKEN }} # Used for Github integrations (i.e. PR comments)
-          action: "upload"
-          app_location: frontend-release
-          api_location: ""
-          output_location: ""
-          skip_app_build: true
+          path: ${{ runner.temp }}/panel-release/dist
 
-  close_pull_request_job:
-    if: github.event_name == 'pull_request' && github.event.action == 'closed'
-    runs-on: ubuntu-latest
-    name: Close Pull Request Job
-    steps:
-      - name: Close Pull Request
-        id: closepullrequest
-        uses: Azure/static-web-apps-deploy@v1
-        with:
-          azure_static_web_apps_api_token: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN_PROUD_DUNE_0DA0D830F }}
-          action: "close"
+      - name: Comprobar el artefacto y el cliente de Azure
+        run: |
+          set -euo pipefail
+          # El runner tiene que tener el hook que lo limita a main (sale de su .env). Demuestra la
+          # configuración, no que el hook haya corrido: eso lo prueba la verificación del README.
+          [ "${ACTIONS_RUNNER_HOOK_JOB_STARTED:-}" = /usr/local/lib/botly-runner/job-started-gateway.sh ] \
+            || { echo "El runner f1-gateway no tiene el hook job-started-gateway: instalarlo con deploy/f1/install-runner.sh." >&2; exit 1; }
+          [ -f "$RUNNER_TEMP/panel-release/dist/index.html" ] || { echo "El artefacto no tiene index.html." >&2; exit 1; }
+          [ -f "$RUNNER_TEMP/panel-release/dist/staticwebapp.config.json" ] || { echo "El artefacto no tiene staticwebapp.config.json." >&2; exit 1; }
+          dir=$(dirname "$SWA_CLIENT")
+          [ -f "$SWA_CLIENT" ] && [ -x "$SWA_CLIENT" ] && [ ! -L "$SWA_CLIENT" ] \
+            || { echo "Falta $SWA_CLIENT: lo instala el Ejecutor con deploy/f1/install-swa-client.sh del Core." >&2; exit 1; }
+          for f in "$dir" "$SWA_CLIENT"; do
+            [ "$(stat -c '%u' "$f")" = 0 ] && [ $(( 0$(stat -c '%a' "$f") & 022 )) -eq 0 ] \
+              || { echo "$f tiene que ser de root y no escribible por otros." >&2; exit 1; }
+          done
+          echo "$SWA_CLIENT_SHA256  $SWA_CLIENT" | sha256sum -c -
+
+      - name: Publicar en Azure Static Web Apps
+        env:
+          DEPLOYMENT_TOKEN: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN_PROUD_DUNE_0DA0D830F }}
+        run: |
+          set -euo pipefail
+          [ -n "$DEPLOYMENT_TOKEN" ] \
+            || { echo "Falta el secreto AZURE_STATIC_WEB_APPS_API_TOKEN_PROUD_DUNE_0DA0D830F (environment production)." >&2; exit 1; }
+          base="$RUNNER_TEMP/panel-release"
+          work="$RUNNER_TEMP/swa"
+          mkdir -m 0700 "$work"
+          cd "$work"   # el cliente arma app.zip en el directorio actual
+          # Mismas variables que `swa deploy dist` (src/cli/commands/deploy/deploy.ts de la CLI de
+          # SWA): REPOSITORY_BASE es la carpeta de la app y APP_LOCATION la del build, las dos
+          # absolutas; CONFIG_FILE_LOCATION, donde está staticwebapp.config.json. Sin
+          # DEPLOYMENT_ENVIRONMENT: así publica en producción y no en un entorno de vista previa.
+          unset DEPLOYMENT_ENVIRONMENT
+          DEPLOYMENT_ACTION=upload DEPLOYMENT_PROVIDER=SwaCli \
+          REPOSITORY_BASE="$base" APP_LOCATION="$base/dist" CONFIG_FILE_LOCATION="$base/dist" \
+          SKIP_APP_BUILD=true SKIP_API_BUILD=true VERBOSE=false \
+          HOME="$work" DOTNET_BUNDLE_EXTRACT_BASE_DIR="$work/dotnet" DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+            "$SWA_CLIENT"
+
+      - name: Limpiar
+        if: always()
+        run: |
+          # Sólo nombres y tamaños de lo que dejó el cliente, nunca el contenido.
+          [ -d "$RUNNER_TEMP/swa" ] && find "$RUNNER_TEMP/swa" -maxdepth 2 -printf '%M %s %P\n' || true
+          rm -rf "$RUNNER_TEMP/panel-release" "$RUNNER_TEMP/swa"
