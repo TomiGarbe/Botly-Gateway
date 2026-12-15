@@ -109,15 +109,21 @@ def _require_bound_webhook_owner(
         raise HTTPException(status_code=409, detail="La conexión pertenece a otro canal de Core")
 
 
-def _bind_or_refuse(request: Request, instance_name: str, webhook_id: str, *, claimed: str) -> None:
+def _bind_or_refuse(request: Request, instance_name: str, webhook_id: str, *, claimed: str, created: bool) -> None:
     """Bind the number to the channel whose webhook was just turned on (core_binding_guard).
 
-    If another channel got the number first, the webhook just turned on goes off again and Core
-    gets the same 409 the guard gives.
+    If another channel got the number first, the webhook just saved is undone (removed when this
+    request created it, turned off otherwise) and Core gets the same 409 the guard gives.
     """
     if bind_on_core_sync(request, instance_name, claimed=claimed) != "conflict":
         return
-    set_webhook_enabled(instance_name, webhook_id, enabled=False)
+    try:
+        if created:
+            delete_webhook(instance_name, webhook_id)
+        else:
+            set_webhook_enabled(instance_name, webhook_id, enabled=False)
+    except Exception as error:
+        logger.warning("core_binding_conflict_undo_failed", instance=instance_name, webhook_id=webhook_id, error=type(error).__name__)
     raise HTTPException(status_code=409, detail="La conexión pertenece a otro canal de Core")
 
 
@@ -156,7 +162,7 @@ async def create_webhook_route(instance_name: str, request: Request, body: Webho
         event_filters=body.eventFilters,
     )
     if body.enabled:
-        _bind_or_refuse(request, name, item["id"], claimed=claimed)
+        _bind_or_refuse(request, name, item["id"], claimed=claimed, created=True)
     logger.info("webhook_create", instance=name, webhook_id=item["id"], auth_type=item["authType"])
     audit_event(
         "instance_webhook_created",
@@ -192,7 +198,7 @@ async def update_webhook_route(instance_name: str, webhook_id: str, request: Req
     if not item:
         raise HTTPException(status_code=404, detail="Webhook no encontrado")
     if body.enabled:
-        _bind_or_refuse(request, name, webhook_id, claimed=claimed)
+        _bind_or_refuse(request, name, webhook_id, claimed=claimed, created=False)
     logger.info("webhook_update", instance=name, webhook_id=webhook_id, auth_type=item["authType"], enabled=item["enabled"])
     audit_event(
         "instance_webhook_updated",
@@ -215,7 +221,7 @@ async def set_enabled_route(instance_name: str, webhook_id: str, request: Reques
     if not item:
         raise HTTPException(status_code=404, detail="Webhook no encontrado")
     if body.enabled:
-        _bind_or_refuse(request, name, webhook_id, claimed=_webhook_mark(name, webhook_id))
+        _bind_or_refuse(request, name, webhook_id, claimed=_webhook_mark(name, webhook_id), created=False)
     audit_event("instance_webhook_enabled_changed", instance=name, webhookId=webhook_id, enabled=item["enabled"])
     return item
 

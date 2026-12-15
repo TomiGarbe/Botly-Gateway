@@ -4,7 +4,7 @@ Owner's decision (2026-12-15, option B): the Gateway binds the connection the fi
 on its global key, saves an enabled webhook for a channel there. From then on the binding guard
 (test_core_binding_guard.py) lets only that channel act on the number. The binding moves with the
 channel when Core turns its webhook off on the old number and on on a new one, and goes away when
-the channel removes its last webhook there or logs the number out. Bindings that Core's
+the channel removes its last webhook there (or logs out a number where it has none left). Bindings that Core's
 control-plane made (Instagram, groups) are never moved or removed by a sync.
 """
 from __future__ import annotations
@@ -350,26 +350,43 @@ def test_the_binding_moves_whatever_the_case_of_the_channel(env):
     assert _bound(env, OTHER_NUMBER) == ""
 
 
-def test_a_channel_that_got_the_number_first_turns_the_new_webhook_off(env, monkeypatch):
-    # Another channel binds the number between the guard and the binding (a race).
+def _race(env, monkeypatch, winner):
+    """Another channel binds the number between the guard and the binding."""
     original = env.registry.bind_core_channel_from_sync
 
     def raced(name, binding, **kwargs):
-        env.registry.update_connection_record(
-            "conn-new", {"core_channel": {"channelId": INTRUDER, "source": "core_sync"}}
-        )
+        env.registry.update_connection_record("conn-new", {"core_channel": {"channelId": winner, "source": "core_sync"}})
         return original(name, binding, **kwargs)
 
     monkeypatch.setattr(env.registry, "bind_core_channel_from_sync", raced)
-    monkeypatch.setattr(
-        webhooks_router, "set_webhook_enabled",
-        lambda instance, webhook_id, enabled: env.seen.append(("enabled", instance, webhook_id, enabled)),
-    )
+
+
+def test_a_channel_that_got_the_number_first_removes_the_webhook_just_created(env, monkeypatch):
+    _race(env, monkeypatch, INTRUDER)
 
     assert _core(OWNER).post(f"/instances/{NUMBER}/webhooks", json=_body(OWNER)).status_code == 409
 
     assert _bound(env, NUMBER) == INTRUDER
-    assert env.seen == [("enabled", NUMBER, "wh-1", False)]
+    assert env.hooks[NUMBER] == []  # nothing left that would block the winner
+
+
+def test_a_channel_that_got_the_number_first_turns_a_webhook_turned_on_off_again(env, monkeypatch):
+    env.hooks[NUMBER].append({"id": "wh-1", "enabled": False, "customHeaders": {"X-Botly-Channel-Id": OWNER}})
+    _race(env, monkeypatch, INTRUDER)
+
+    assert _core(OWNER).patch(f"/instances/{NUMBER}/webhooks/wh-1/enabled", json={"enabled": True}).status_code == 409
+
+    assert _bound(env, NUMBER) == INTRUDER
+    assert env.hooks[NUMBER][0]["enabled"] is False
+
+
+def test_a_binding_without_channel_is_left_alone_and_the_webhook_stays(env):
+    env.registry.update_connection_record("conn-new", {"core_channel": {"credentialRef": "cred-1"}})
+
+    assert _core(OWNER).post(f"/instances/{NUMBER}/webhooks", json=_body(OWNER)).status_code == 200
+
+    assert env.registry.connection_record("numero_nuevo")["core_channel"] == {"credentialRef": "cred-1"}
+    assert env.hooks[NUMBER][0]["enabled"] is True
 
 
 def test_an_unreadable_old_number_keeps_its_binding_and_does_not_block_others(env, monkeypatch):

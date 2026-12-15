@@ -144,8 +144,10 @@ def bind_on_core_sync(request: Request, instance_name: str, *, claimed: str) -> 
     except Exception as error:  # the webhook is saved: a missing binding only leaves the old rules
         logger.warning("core_binding_sync_failed", instance=instance_name, error=type(error).__name__)
         return "error"
-    if outcome == "already_bound" and not same_channel(bound_channel_id(instance_name), channel):
-        # Only possible if another channel bound the number between the guard and here.
+    holder = bound_channel_id(instance_name) if outcome == "already_bound" else ""
+    if holder and not same_channel(holder, channel):
+        # Only possible if another channel bound the number between the guard and here. A
+        # core_channel without channelId (credentials, groups) binds no channel: left as it is.
         outcome = "conflict"
     if outcome == "bound":
         logger.info("core_binding_created", instance=instance_name, channel=channel)
