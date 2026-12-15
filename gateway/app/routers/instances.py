@@ -13,6 +13,7 @@ from app.services.audit import audit_event
 from app.services.connection_diagnostics import ConnectionDiagnosticsService
 from app.services.credential_manager import get_credential_manager
 from app.services.connection_metadata import delete_connection_metadata, enrich_instance_payload
+from app.services.core_binding_guard import require_bound_channel
 from app.services.instance_webhooks import delete_all_instance_webhooks
 from app.services.instances_contract import normalize_instance, normalize_instance_list, normalize_instance_status
 from app.services.features import get_feature_service
@@ -232,8 +233,10 @@ async def reconnect(instance_name: str):
 
 
 @router.delete("/{instance_name}/logout")
-async def logout(instance_name: str):
+async def logout(instance_name: str, request: Request):
     instance_name = _validate_instance_name(instance_name)
+    # Core logs a number out only for the channel the connection is bound to.
+    require_bound_channel(request, instance_name, action="logout")
     try:
         result = await _connection_manager.disconnect(instance_name)
         audit_event("connection_disconnected", instance=instance_name)
@@ -327,6 +330,7 @@ async def revoke_api_key(instance_name: str, request: Request):
     instance_name = _validate_instance_name(instance_name)
     if not _is_admin(request):
         raise HTTPException(status_code=403, detail="Solo admin puede revocar API key")
+    require_bound_channel(request, instance_name, action="api_key_revoke")
     return instance_auth.revoke_instance_key(instance_name)
 
 
