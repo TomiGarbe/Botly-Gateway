@@ -27,6 +27,11 @@ logger = get_logger(__name__)
 CHANNEL_HEADER = "x-botly-channel-id"
 
 
+def same_channel(left: str, right: str) -> bool:
+    """Channel ids are UUIDs: the same id may come in either case."""
+    return bool(left) and left.strip().lower() == right.strip().lower()
+
+
 def bound_channel_id(instance_name: str) -> str:
     """The Core channel the connection is bound to, or "" when it has no binding."""
     record = get_connection_registry().connection_record(instance_name)
@@ -60,8 +65,11 @@ def require_bound_channel(request: Request, instance_name: str, *, action: str, 
     if not bound:
         return ""
     requested = requested_channel_id(request)
-    if requested and (requested == bound or (also_allowed and requested == also_allowed)):
+    if same_channel(requested, bound) or same_channel(requested, also_allowed):
         return bound
-    logger.warning("core_binding_mismatch", instance=instance_name, action=action, named_channel=bool(requested))
-    audit_event("core_binding_mismatch", instance=instance_name, action=action, namedChannel=bool(requested))
+    # The channel ids are not secrets: they say who tried what, for the audit.
+    logger.warning(
+        "core_binding_mismatch", instance=instance_name, action=action, requested_channel=requested or None
+    )
+    audit_event("core_binding_mismatch", instance=instance_name, action=action, requestedChannel=requested or None)
     raise HTTPException(status_code=409, detail="La conexión pertenece a otro canal de Core")

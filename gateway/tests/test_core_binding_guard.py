@@ -129,6 +129,24 @@ def test_the_bound_channel_adds_the_first_webhook(calls):
     assert calls == [("create", BOUND_QUIET)]
 
 
+def test_a_channel_turns_off_its_own_webhook_on_a_bound_number_with_put(calls):
+    # Core turns a webhook off with PUT (enabled false, mark kept): the intruder can stop its own.
+    body = {**_body(INTRUDER), "enabled": False}
+    assert _core(INTRUDER).put(f"/instances/{BOUND}/webhooks/wh-intruder", json=body).status_code == 200
+
+    # But not turn it back on, nor turn the owner's off.
+    assert _core(INTRUDER).put(f"/instances/{BOUND}/webhooks/wh-intruder", json=_body(INTRUDER)).status_code == 409
+    assert _core(INTRUDER).put(f"/instances/{BOUND}/webhooks/wh-owner", json=body).status_code == 409
+    assert calls == [("update", BOUND, "wh-intruder")]
+
+
+def test_the_bound_channel_is_recognised_in_either_case(calls):
+    response = _core(OWNER.upper()).post(f"/instances/{BOUND_QUIET}/webhooks", json=_body(OWNER.upper()))
+
+    assert response.status_code == 200
+    assert calls == [("create", BOUND_QUIET)]
+
+
 def test_naming_no_channel_is_refused_on_a_bound_number(calls):
     response = _core().post(f"/instances/{BOUND}/webhooks", json=_body(OWNER))
 
