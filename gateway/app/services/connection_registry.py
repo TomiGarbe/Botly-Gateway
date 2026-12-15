@@ -12,6 +12,9 @@ from app.core.logging import get_logger
 
 
 _LOCK = threading.Lock()
+# A core_channel binding that the Gateway made itself, on Core's first webhook sync of a WhatsApp
+# number (app.services.core_binding_guard). Only these are moved or removed by later syncs.
+CORE_SYNC_SOURCE = "core_sync"
 _SCHEMA_VERSION = 3
 _LEGACY_CONNECTION_REGISTRY_PATH = Path("/tmp/botly_connection_registry.json")
 logger = get_logger(__name__)
@@ -282,6 +285,65 @@ class ConnectionRegistry:
                 self._write_unlocked(store)
                 return deepcopy(record)
             return None
+
+    def bind_core_channel_from_sync(
+        self, legacy_name: str, binding: dict[str, Any], *, releasable_ids: Iterable[str] = ()
+    ) -> str:
+        """Bind an unbound WhatsApp connection to the Core channel that syncs it (core_binding_guard).
+
+        Returns "bound", or why it did not: "missing", "not_whatsapp", "already_bound" or
+        "channel_bound_elsewhere". A connection's Core channel stays unique: the channel's
+        ``core_sync`` binding on a connection listed in ``releasable_ids`` moves here in the same
+        write; any other binding of the channel elsewhere leaves this connection unbound.
+        """
+        channel_id = str(binding.get("channelId") or "").strip().lower()
+        releasable = {str(item) for item in releasable_ids if str(item or "").strip()}
+        with _LOCK:
+            store = self._read_unlocked()
+            record = store["connections"].get(legacy_name)
+            if not isinstance(record, dict) or not channel_id:
+                return "missing"
+            if str(record.get("channel_id") or "").strip().lower() != "whatsapp":
+                return "not_whatsapp"
+            current = record.get("core_channel")
+            if isinstance(current, dict) and current:
+                # A binding, or what is left of one (credentials, groups): never overwritten here.
+                return "already_bound"
+            elsewhere = [
+                other
+                for name, other in store["connections"].items()
+                if name != legacy_name
+                and isinstance(other, dict)
+                and isinstance(other.get("core_channel"), dict)
+                and str(other["core_channel"].get("channelId") or "").strip().lower() == channel_id
+            ]
+            for other in elsewhere:
+                other_id = str(other.get("id") or "").strip()
+                if other["core_channel"].get("source") != CORE_SYNC_SOURCE or not other_id or other_id not in releasable:
+                    return "channel_bound_elsewhere"
+            for other in elsewhere:
+                other["core_channel"] = None
+            record["core_channel"] = {**deepcopy(binding), "channelId": channel_id}
+            self._write_unlocked(store)
+            return "bound"
+
+    def release_core_sync_binding(self, legacy_name: str, channel_id: str) -> bool:
+        """Remove the connection's binding only if Core's sync made it and it is of this channel."""
+        wanted = str(channel_id or "").strip().lower()
+        with _LOCK:
+            store = self._read_unlocked()
+            record = store["connections"].get(legacy_name)
+            binding = record.get("core_channel") if isinstance(record, dict) else None
+            if (
+                not wanted
+                or not isinstance(binding, dict)
+                or binding.get("source") != CORE_SYNC_SOURCE
+                or str(binding.get("channelId") or "").strip().lower() != wanted
+            ):
+                return False
+            record["core_channel"] = None
+            self._write_unlocked(store)
+            return True
 
     def delete_connection_record(self, connection_id: str) -> dict[str, Any] | None:
         with _LOCK:
