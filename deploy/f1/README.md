@@ -110,12 +110,11 @@ reinicia el runner si el hook es nuevo y no hay un job en curso). Los cambios al
 script versionado **no** actualizan la copia root por medio del workflow; esa
 reinstalacion manual es deliberada.
 
-> **Mover `f1-gateway` de `github-runner` a `github-runner-gw-deploy` no lo hace el
-> instalador**: es una operacion del Ejecutor en F1 (tarea
-> `operar-f1-gateway-usuario-propio`: usuario nuevo, `chown` de
-> `/opt/actions-runner-gateway`, servicio, baja del sudo viejo). Mientras el
-> runner siga siendo de `github-runner`, no correr este instalador con
-> `RUNNER_USER=github-runner-gw-deploy`: no puede leer ni escribir el `.env` del runner.
+> `f1-gateway` corre como `github-runner-gw-deploy` (antes `github-runner`; mover un runner ya
+> registrado de usuario no lo hace el instalador, es una operacion del Ejecutor en F1).
+> `botly-deploy-gateway` exige que `release.tar` sea de ese usuario: si la copia instalada en
+> `/usr/local/sbin` es anterior a este cambio, el deploy corta con «El release no pertenece al
+> usuario del runner» hasta volver a correr `install-runner.sh`.
 
 ## Configurar el environment
 
