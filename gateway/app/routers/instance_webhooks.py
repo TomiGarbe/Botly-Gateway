@@ -8,6 +8,7 @@ from app.core.logging import get_logger
 from app.core.secret_protection import SecretRedactor
 from app.models.requests import WebhookConfigRequest, WebhookEnabledRequest
 from app.services.audit import audit_event
+from app.services.core_binding_guard import bind_on_core_sync, release_on_core_sync, require_bound_channel, same_channel
 from app.services.instance_webhooks import (
     build_auth_headers,
     create_webhook,
@@ -93,6 +94,47 @@ def _require_channel_owner(instance_name: str, *, claimed: str, webhook_id: str 
             raise HTTPException(status_code=409, detail="La instancia ya tiene un webhook de otro canal")
 
 
+def _require_bound_webhook_owner(
+    request: Request, instance_name: str, *, claimed: str, action: str, own: str = ""
+) -> None:
+    """On a connection bound to a Core channel, Core may only save a webhook of that channel.
+
+    ``own`` is the channel whose webhook is being turned off: it may still do that (Core turns a
+    webhook off with PUT), so a channel never gets stuck with a webhook it cannot stop.
+    """
+    bound = require_bound_channel(request, instance_name, action=action, also_allowed=own)
+    if bound and not same_channel(claimed, bound) and not same_channel(claimed, own):
+        logger.warning("core_binding_mismatch", instance=instance_name, action=action, requested_channel=claimed or None)
+        audit_event("core_binding_mismatch", instance=instance_name, action=action, requestedChannel=claimed or None)
+        raise HTTPException(status_code=409, detail="La conexión pertenece a otro canal de Core")
+
+
+def _bind_or_refuse(request: Request, instance_name: str, webhook_id: str, *, claimed: str, created: bool) -> None:
+    """Bind the number to the channel whose webhook was just turned on (core_binding_guard).
+
+    If another channel got the number first, the webhook just saved is undone (removed when this
+    request created it, turned off otherwise) and Core gets the same 409 the guard gives.
+    """
+    if bind_on_core_sync(request, instance_name, claimed=claimed) != "conflict":
+        return
+    try:
+        if created:
+            delete_webhook(instance_name, webhook_id)
+        else:
+            set_webhook_enabled(instance_name, webhook_id, enabled=False)
+    except Exception as error:
+        logger.warning("core_binding_conflict_undo_failed", instance=instance_name, webhook_id=webhook_id, error=type(error).__name__)
+    raise HTTPException(status_code=409, detail="La conexión pertenece a otro canal de Core")
+
+
+def _webhook_mark(instance_name: str, webhook_id: str) -> str:
+    for item in list_instance_webhooks(instance_name, reveal_secrets=True):
+        if str(item.get("id") or "") == webhook_id:
+            owner = _channel_owner(item.get("customHeaders"))
+            return "" if owner == _AMBIGUOUS_OWNER else owner
+    return ""
+
+
 @router.get("")
 @router.get("/", include_in_schema=False)
 async def list_webhooks(instance_name: str, request: Request):
@@ -106,7 +148,9 @@ async def list_webhooks(instance_name: str, request: Request):
 async def create_webhook_route(instance_name: str, request: Request, body: WebhookConfigRequest):
     name = _validate_instance_name(instance_name)
     _check_instance_scope(request, name)
-    _require_channel_owner(name, claimed=_channel_owner(body.customHeaders))
+    claimed = _channel_owner(body.customHeaders)
+    _require_bound_webhook_owner(request, name, claimed=claimed, action="webhook_create")
+    _require_channel_owner(name, claimed=claimed)
     item = create_webhook(
         name,
         name=body.name,
@@ -117,6 +161,8 @@ async def create_webhook_route(instance_name: str, request: Request, body: Webho
         custom_headers=body.customHeaders,
         event_filters=body.eventFilters,
     )
+    if body.enabled:
+        _bind_or_refuse(request, name, item["id"], claimed=claimed, created=True)
     logger.info("webhook_create", instance=name, webhook_id=item["id"], auth_type=item["authType"])
     audit_event(
         "instance_webhook_created",
@@ -133,7 +179,11 @@ async def update_webhook_route(instance_name: str, webhook_id: str, request: Req
     name = _validate_instance_name(instance_name)
     _check_instance_scope(request, name)
     # customHeaders replaces the stored ones: a request without the mark would erase it.
-    _require_channel_owner(name, claimed=_channel_owner(body.customHeaders), webhook_id=webhook_id)
+    claimed = _channel_owner(body.customHeaders)
+    stored = "" if body.enabled else _webhook_mark(name, webhook_id)
+    own = stored if same_channel(claimed, stored) else ""
+    _require_bound_webhook_owner(request, name, claimed=claimed, action="webhook_update", own=own)
+    _require_channel_owner(name, claimed=claimed, webhook_id=webhook_id)
     item = update_webhook(
         name,
         webhook_id,
@@ -147,6 +197,8 @@ async def update_webhook_route(instance_name: str, webhook_id: str, request: Req
     )
     if not item:
         raise HTTPException(status_code=404, detail="Webhook no encontrado")
+    if body.enabled:
+        _bind_or_refuse(request, name, webhook_id, claimed=claimed, created=False)
     logger.info("webhook_update", instance=name, webhook_id=webhook_id, auth_type=item["authType"], enabled=item["enabled"])
     audit_event(
         "instance_webhook_updated",
@@ -162,9 +214,14 @@ async def update_webhook_route(instance_name: str, webhook_id: str, request: Req
 async def set_enabled_route(instance_name: str, webhook_id: str, request: Request, body: WebhookEnabledRequest):
     name = _validate_instance_name(instance_name)
     _check_instance_scope(request, name)
+    # Turning off a webhook of one's own channel is always allowed; turning one on, only the bound channel.
+    own = "" if body.enabled else _webhook_mark(name, webhook_id)
+    require_bound_channel(request, name, action="webhook_enabled", also_allowed=own)
     item = set_webhook_enabled(name, webhook_id, enabled=body.enabled)
     if not item:
         raise HTTPException(status_code=404, detail="Webhook no encontrado")
+    if body.enabled:
+        _bind_or_refuse(request, name, webhook_id, claimed=_webhook_mark(name, webhook_id), created=False)
     audit_event("instance_webhook_enabled_changed", instance=name, webhookId=webhook_id, enabled=item["enabled"])
     return item
 
@@ -173,6 +230,7 @@ async def set_enabled_route(instance_name: str, webhook_id: str, request: Reques
 async def set_filters_route(instance_name: str, webhook_id: str, request: Request, body: dict[str, bool]):
     name = _validate_instance_name(instance_name)
     _check_instance_scope(request, name)
+    require_bound_channel(request, name, action="webhook_filters")
     item = set_webhook_filters(name, webhook_id, body)
     if not item:
         raise HTTPException(status_code=404, detail="Webhook no encontrado")
@@ -184,9 +242,14 @@ async def set_filters_route(instance_name: str, webhook_id: str, request: Reques
 async def delete_webhook_route(instance_name: str, webhook_id: str, request: Request):
     name = _validate_instance_name(instance_name)
     _check_instance_scope(request, name)
+    # A channel may always remove its own webhook, even from a connection bound to another one.
+    mark = _webhook_mark(name, webhook_id)
+    require_bound_channel(request, name, action="webhook_delete", also_allowed=mark)
     ok = delete_webhook(name, webhook_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Webhook no encontrado")
+    # The channel's last webhook on this number is gone: the binding that its sync made goes too.
+    release_on_core_sync(request, name, channel_id=mark)
     logger.info("webhook_delete", instance=name, webhook_id=webhook_id)
     audit_event("instance_webhook_deleted", instance=name, webhookId=webhook_id)
     return {"ok": True}

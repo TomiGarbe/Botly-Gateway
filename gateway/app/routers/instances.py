@@ -13,6 +13,7 @@ from app.services.audit import audit_event
 from app.services.connection_diagnostics import ConnectionDiagnosticsService
 from app.services.credential_manager import get_credential_manager
 from app.services.connection_metadata import delete_connection_metadata, enrich_instance_payload
+from app.services.core_binding_guard import release_on_core_sync, require_bound_channel, requested_channel_id
 from app.services.instance_webhooks import delete_all_instance_webhooks
 from app.services.instances_contract import normalize_instance, normalize_instance_list, normalize_instance_status
 from app.services.features import get_feature_service
@@ -232,16 +233,20 @@ async def reconnect(instance_name: str):
 
 
 @router.delete("/{instance_name}/logout")
-async def logout(instance_name: str):
+async def logout(instance_name: str, request: Request):
     instance_name = _validate_instance_name(instance_name)
+    # Core logs a number out only for the channel the connection is bound to.
+    require_bound_channel(request, instance_name, action="logout")
     try:
         result = await _connection_manager.disconnect(instance_name)
         audit_event("connection_disconnected", instance=instance_name)
+        release_on_core_sync(request, instance_name, channel_id=requested_channel_id(request))
         return {"ok": True, "instance": {"id": instance_name, "name": instance_name, "status": "close"}, "raw": result}
     except Exception as exc:
         # Idempotencia operativa: si Evolution rechaza logout por estado/ausencia, tratamos como cerrado.
         if getattr(exc, "status_code", None) in (400, 404):
             logger.warning("logout_idempotent_fallback", instance=instance_name, error=str(exc))
+            release_on_core_sync(request, instance_name, channel_id=requested_channel_id(request))
             return {"ok": True, "instance": {"id": instance_name, "name": instance_name, "status": "close"}, "stale": True}
         raise _apply_http_error(exc)
 
@@ -327,6 +332,7 @@ async def revoke_api_key(instance_name: str, request: Request):
     instance_name = _validate_instance_name(instance_name)
     if not _is_admin(request):
         raise HTTPException(status_code=403, detail="Solo admin puede revocar API key")
+    require_bound_channel(request, instance_name, action="api_key_revoke")
     return instance_auth.revoke_instance_key(instance_name)
 
 
