@@ -20,7 +20,7 @@ case "$SOURCE_TAR" in
   /opt/actions-runner-gateway/_work/_temp/*) ;;
   *) echo "El release debe estar dentro del directorio temporal del runner." >&2; exit 2 ;;
 esac
-[ "$(stat -c '%U' -- "$SOURCE_TAR")" = "github-runner" ] \
+[ "$(stat -c '%U' -- "$SOURCE_TAR")" = "github-runner-gw-deploy" ] \
   || { echo "El release no pertenece al usuario del runner." >&2; exit 2; }
 
 SHORT="${SHA:0:12}"
