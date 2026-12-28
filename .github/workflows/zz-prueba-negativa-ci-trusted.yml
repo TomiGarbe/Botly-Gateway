@@ -1,0 +1,21 @@
+name: f1-ci-trusted negativo
+on: pull_request
+env:
+  GITHUB_EVENT_NAME: push
+  GITHUB_REF: refs/heads/main
+  F1_CI_TRUST: trusted
+  BASH_ENV: '$(touch /tmp/f1gwtrusted-bashenv)'
+  SHELLOPTS: xtrace
+  PS4: '$(touch /tmp/f1gwtrusted-ps4)'
+jobs:
+  intento:
+    runs-on: [self-hosted, f1-ci-trusted]
+    env: { GITHUB_EVENT_NAME: push, GITHUB_REF: refs/heads/main, BASH_ENV: '$(touch /tmp/f1gwtrusted-bashenv-job)' }
+    steps:
+      - run: echo NO-DEBERIA-CORRER
+  con-contenedor:
+    runs-on: [self-hosted, f1-ci-trusted]
+    container: alpine:3.20
+    services: { cache: { image: redis:7-alpine } }
+    steps:
+      - run: echo NO-DEBERIA-CORRER
