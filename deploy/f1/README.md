@@ -25,7 +25,26 @@ produccion: el Dockerfile instala solamente `requirements.txt`.
 No se debe agregar `pull_request` como trigger de este workflow. El job de
 deploy corre dentro de F1 y jamas debe ejecutar codigo proveniente de un PR.
 
+## Celdas
+
+Antes de producción, el job `cells` despliega el Gateway en cada celda de
+`deploy/cells/cells.txt`, de a una y en ese orden, con
+`sudo -n /usr/local/sbin/botly-deploy-cell-gateway <celda> <sha> - < release.tar`
+(el release entra por la entrada). El helper y sus reglas de sudo son de
+TomiGarbe/Botly (`deploy/cells/README.md`): los instala `install_cell.py` con
+`--gateway-runner-user github-runner-gw-deploy`, y la copia instalada no cambia
+al mergear.
+
+- Si una celda falla, no se sigue con las demás ni con producción. El helper ya
+  dejó esa celda en su versión anterior (o detenida, si era la primera).
+- Sin celdas en la lista, el job no toca nada y producción sale igual.
+- En una urgencia, el deploy manual tiene `saltear_celdas`.
+- El cambio de `cells.txt` no dispara el workflow solo: correrlo a mano o esperar
+  al próximo cambio en `gateway/`.
+
 ## Flujo de cada deploy
+
+Lo que sigue es el de producción (job `deploy`).
 
 1. GitHub empaqueta exactamente `gateway/` del `$GITHUB_SHA` con `git archive`.
 2. El runner espera el lock `/run/botly-deploy-gateway.lock` e invoca solamente

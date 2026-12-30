@@ -11,6 +11,11 @@ on:
       - 'gateway/**'
       - '.github/workflows/deploy-gateway.yml'
   workflow_dispatch:
+    inputs:
+      saltear_celdas:
+        description: 'Urgencia: desplegar producción sin pasar por las celdas'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -55,11 +60,39 @@ jobs:
           --env DEBUG --env GATEWAY_API_KEY --env EVOLUTION_API_KEY --env GATEWAY_TEST_DATABASE_URL
           -- bash -ec 'mkdir -p /var/lib/botly; python -u -X faulthandler -m pytest -vv -rs -o faulthandler_timeout=180'
 
+  # Las celdas van primero, de a una y en el orden de deploy/cells/cells.txt; si una
+  # falla no se despliega producción. Sin celdas en la lista, el job no toca nada.
+  cells:
+    name: Deploy en las celdas
+    if: github.ref == 'refs/heads/main' && !inputs.saltear_celdas
+    needs: test
+    runs-on: [self-hosted, f1-botly-gateway]
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Empaquetar gateway/ del commit
+        run: git archive --format=tar -o "$RUNNER_TEMP/release-celdas.tar" "$GITHUB_SHA:gateway"
+
+      - name: Desplegar cada celda activa (backup, build, health check y rollback)
+        run: bash deploy/cells/deploy-cells.sh "$GITHUB_SHA" "$RUNNER_TEMP/release-celdas.tar"
+
+      - name: Limpiar el paquete
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release-celdas.tar"
+
   deploy:
     name: Deploy en F1
-    # Sólo main. El hook del runner de tests ya frena cualquier otra rama; esto es una segunda barrera.
-    if: github.ref == 'refs/heads/main'
-    needs: test
+    # Sólo main (el hook del runner de tests ya frena cualquier otra rama; esto es una segunda
+    # barrera). Producción sólo sale si las celdas salieron bien, o si el deploy manual pidió
+    # saltearlas.
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && needs.test.result == 'success'
+      && (needs.cells.result == 'success' || (needs.cells.result == 'skipped' && inputs.saltear_celdas))
+    needs: [test, cells]
     runs-on: [self-hosted, f1-botly-gateway]
     environment:
       name: production
