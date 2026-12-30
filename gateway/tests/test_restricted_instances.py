@@ -94,14 +94,15 @@ class _AttemptStore:
         raise _Reached(kwargs)  # everything before this allowed the send
 
 
-def _deliver(*, dev: bool = True, recipient: str = ALLOWED, key: str = "core:1", **payload):
+def _deliver(*, dev: bool = True, recipient: str = ALLOWED, key: str = "core:1", registry=None,
+             channel_id: str | None = None, **payload):
     message = CanonicalOutboundMessage.model_validate({
-        "channel": {"id": str(uuid4()), "type": "whatsapp", "provider": "evolution"},
+        "channel": {"id": channel_id or str(uuid4()), "type": "whatsapp", "provider": "evolution"},
         "recipient": {"externalId": recipient},
         "message": {"kind": "text", "content": "hola", "attachments": [], **payload},
         "idempotencyKey": key,
     })
-    service = CanonicalOutboundService(registry=_Registry(), connection_manager=SimpleNamespace(),
+    service = CanonicalOutboundService(registry=registry or _Registry(), connection_manager=SimpleNamespace(),
                                        attempt_store=_AttemptStore())
     return asyncio.run(service.deliver(message=message, authenticated_instance="evolution_instance",
                                        restricted=dev))
@@ -131,6 +132,37 @@ def test_the_dev_key_cannot_send_anything_else_but_production_can(kwargs):
     if "recipient" in kwargs:
         with pytest.raises(_Reached):
             _deliver(dev=False, **kwargs)
+
+
+class _BoundRegistry(_Registry):
+    """The connection as production leaves it: bound to production's own Core channel."""
+    channel_id = str(uuid4())
+    record = {**_Registry.record, "core_channel": {"channelId": channel_id, "source": "core_sync"}}
+
+
+def test_the_dev_key_sends_through_a_connection_bound_to_the_production_channel():
+    with pytest.raises(_Reached) as dev:
+        _deliver(registry=_BoundRegistry())
+    assert dev.value.claim["instance"] == "evolution_instance"
+    assert _BoundRegistry.record["core_channel"]["channelId"] == _BoundRegistry.channel_id
+
+
+def test_any_other_key_still_needs_the_bound_channel():
+    with pytest.raises(CanonicalOutboundError) as error:
+        _deliver(dev=False, registry=_BoundRegistry())
+    assert (error.value.status_code, error.value.code) == (409, "channel_connection_mismatch")
+    with pytest.raises(_Reached):
+        _deliver(dev=False, registry=_BoundRegistry(), channel_id=_BoundRegistry.channel_id)
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"recipient": OTHER},
+    {"kind": "image", "attachments": [{"kind": "image", "url": "http://127.0.0.1:8000/x"}]},
+])
+def test_a_bound_connection_does_not_widen_what_the_dev_key_sends(kwargs):
+    with pytest.raises(CanonicalOutboundError) as error:
+        _deliver(registry=_BoundRegistry(), **kwargs)
+    assert error.value.status_code == 403 and error.value.code.startswith("restricted_")
 
 
 def test_an_empty_recipient_list_allows_nobody(settings):
