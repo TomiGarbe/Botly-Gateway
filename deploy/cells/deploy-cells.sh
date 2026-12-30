@@ -30,7 +30,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
 done < "$LIST"
 
 if (( ${#cells[@]} == 0 )); then
-  echo 'No hay celdas activas: nada que desplegar.'
+  echo '::warning::No hay celdas activas: producción sale sin pasar por ninguna.'
   exit 0
 fi
 

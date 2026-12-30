@@ -3,8 +3,10 @@
 # comentadas. Este repo no lee deploy/cells/cells.yml de Botly: al activar o retirar
 # una celda se cambian los dos.
 #
-# Una celda entra acá sólo cuando ya está instalada en el host con
-# --gateway-runner-user github-runner-gw-deploy: si no, el deploy falla y
-# producción no sale.
+# Una celda entra acá sólo cuando ya está instalada en el host con los dos
+# runners: --runner-user github-runner-botly-deploy (Core) y
+# --gateway-runner-user github-runner-gw-deploy. El instalador reescribe la regla
+# de sudo: con uno solo se pierde el otro. Si falta, el deploy falla y producción
+# no sale.
 #
 # prueba-1

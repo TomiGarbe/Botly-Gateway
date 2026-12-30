@@ -97,6 +97,11 @@ def test_production_waits_for_the_cells():
     assert "if: github.ref == 'refs/heads/main' && !inputs.saltear_celdas\n" in cells
     assert "bash deploy/cells/deploy-cells.sh" in cells
     assert "needs: [test, cells]" in deploy
-    assert "needs.test.result == 'success'" in deploy
-    assert "needs.cells.result == 'skipped' && inputs.saltear_celdas" in deploy
+    # La condición entera: sin !cancelled() se perdería saltear_celdas, y con otra
+    # rama de éxito producción podría salir con una celda fallida.
+    condition = deploy.split("if: >-\n", 1)[1].split("needs:", 1)[0]
+    assert " ".join(condition.split()) == (
+        "!cancelled() && github.ref == 'refs/heads/main' && needs.test.result == 'success' "
+        "&& (needs.cells.result == 'success' || (needs.cells.result == 'skipped' && inputs.saltear_celdas))"
+    )
     assert "pull_request" not in workflow.split("\njobs:\n", 1)[0].split("\non:\n", 1)[1]

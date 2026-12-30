@@ -31,14 +31,23 @@ Antes de producción, el job `cells` despliega el Gateway en cada celda de
 `deploy/cells/cells.txt`, de a una y en ese orden, con
 `sudo -n /usr/local/sbin/botly-deploy-cell-gateway <celda> <sha> - < release.tar`
 (el release entra por la entrada). El helper y sus reglas de sudo son de
-TomiGarbe/Botly (`deploy/cells/README.md`): los instala `install_cell.py` con
-`--gateway-runner-user github-runner-gw-deploy`, y la copia instalada no cambia
-al mergear.
+TomiGarbe/Botly (`deploy/cells/README.md`): los instala `install_cell.py`, y la
+copia instalada no cambia al mergear.
 
-- Si una celda falla, no se sigue con las demás ni con producción. El helper ya
-  dejó esa celda en su versión anterior (o detenida, si era la primera).
-- Sin celdas en la lista, el job no toca nada y producción sale igual.
-- En una urgencia, el deploy manual tiene `saltear_celdas`.
+El instalador reescribe entera la regla de sudo de la celda: cada corrida lleva
+los dos runners, `--runner-user github-runner-botly-deploy` y
+`--gateway-runner-user github-runner-gw-deploy`. Con uno solo, el otro pipeline
+pierde el permiso y frena su producción.
+
+- Si una celda falla, no se sigue con las demás ni con producción. Las anteriores
+  de la lista quedan en la versión nueva. El helper intenta volver la que falló a
+  su versión anterior (o la detiene, si era su primer deploy); si el log pide
+  revisar a mano, revisarla.
+- Sin celdas en la lista, el job avisa y producción sale igual.
+- En una urgencia, el deploy manual tiene `saltear_celdas`. Re-ejecutar esa
+  corrida conserva la opción: vuelve a saltearlas.
+- El job `cells` no declara `environment`: si `production` pide aprobación manual,
+  las celdas se despliegan antes.
 - El cambio de `cells.txt` no dispara el workflow solo: correrlo a mano o esperar
   al próximo cambio en `gateway/`.
 
