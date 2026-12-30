@@ -5,7 +5,7 @@ Production keeps using the instance and its key unchanged. On top of that:
 * A DEV key, configured only as its SHA-256 (``RESTRICTED_KEY_SHA256``) and bound to
   ``RESTRICTED_KEY_INSTANCE``, reaches only ``POST /v1/outbound/messages``, and only sends plain
   text to a number in ``RESTRICTED_RECIPIENTS``. Nothing the Gateway would download, no quote,
-  no group.
+  no group. The instance is bound to production's Core channel; this key sends from DEV's.
 * A webhook to the DEV host (and to any host in ``RESTRICTED_WEBHOOK_HOSTS``) only receives, from that instance, the
   messages (and delivery statuses) of those numbers, without the provider's raw batch.
 
