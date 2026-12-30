@@ -35,7 +35,7 @@ jobs:
         run: |
           set -euo pipefail
           git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/rutas.txt"
-          if grep -E '^gateway/|^deploy/f1/ci-runner/|^\.github/workflows/' "$RUNNER_TEMP/rutas.txt"; then
+          if grep -E '^gateway/|^deploy/cells/|^deploy/f1/ci-runner/|^\.github/workflows/' "$RUNNER_TEMP/rutas.txt"; then
             echo 'toca=true' >> "$GITHUB_OUTPUT"
           else
             echo 'toca=false' >> "$GITHUB_OUTPUT"
