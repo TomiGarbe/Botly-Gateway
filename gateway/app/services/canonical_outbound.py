@@ -67,8 +67,13 @@ class ResolvedOutboundConnection:
     channel_type: str
 
 
-def resolve_channel_record(registry: ConnectionRegistry, *, channel_id: str, authenticated_instance: str | None) -> dict[str, Any]:
-    """The Gateway connection of a Core channel: by the instance credential, or by a unique binding."""
+def resolve_channel_record(registry: ConnectionRegistry, *, channel_id: str, authenticated_instance: str | None,
+                           restricted: bool = False) -> dict[str, Any]:
+    """The Gateway connection of a Core channel: by the instance credential, or by a unique binding.
+
+    ``restricted``: the DEV key (restricted_instances). Its Core has its own channel for the same
+    number, so it never is the bound one, which is production's; what it sends is limited apart.
+    """
     scoped_instance = str(authenticated_instance or "").strip()
     if scoped_instance:
         record = registry.connection_record(scoped_instance)
@@ -76,7 +81,7 @@ def resolve_channel_record(registry: ConnectionRegistry, *, channel_id: str, aut
             raise CanonicalOutboundError("Authenticated Gateway connection was not found.", status_code=404, code="connection_not_found")
         binding = record.get("core_channel") if isinstance(record.get("core_channel"), dict) else {}
         bound_channel_id = str(binding.get("channelId") or "").strip()
-        if bound_channel_id and bound_channel_id != channel_id:
+        if bound_channel_id and bound_channel_id != channel_id and not restricted:
             raise CanonicalOutboundError("Canonical channel does not match the authenticated connection.", status_code=409, code="channel_connection_mismatch")
         return record
     matches = [
@@ -105,8 +110,10 @@ class CanonicalOutboundService:
         self._provider_registry = provider_registry or get_default_provider_registry()
         self._attempt_store = attempt_store
 
-    def resolve_connection(self, *, message: CanonicalOutboundMessage, authenticated_instance: str | None) -> ResolvedOutboundConnection:
-        record = resolve_channel_record(self._registry, channel_id=str(message.channel.id), authenticated_instance=authenticated_instance)
+    def resolve_connection(self, *, message: CanonicalOutboundMessage, authenticated_instance: str | None,
+                           restricted: bool = False) -> ResolvedOutboundConnection:
+        record = resolve_channel_record(self._registry, channel_id=str(message.channel.id),
+                                        authenticated_instance=authenticated_instance, restricted=restricted)
         provider = str(record.get("provider_id") or "").strip().lower()
         channel_type = str(record.get("channel_id") or "").strip().lower()
         runtime_name = str(record.get("legacy_name") or "").strip()
@@ -135,7 +142,7 @@ class CanonicalOutboundService:
             idempotency_key=message.idempotency_key,
             correlation_id=message.trace.correlation_id,
         )
-        connection = self.resolve_connection(message=message, authenticated_instance=authenticated_instance)
+        connection = self.resolve_connection(message=message, authenticated_instance=authenticated_instance, restricted=restricted)
         from app.models.canonical_v2 import CanonicalOutboundV2
         is_v2 = isinstance(message, CanonicalOutboundV2)
         is_group = is_v2 and message.recipient.type == "group"
